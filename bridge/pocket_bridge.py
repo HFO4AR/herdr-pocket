@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import stat as stat_module
-from urllib.parse import quote as uri_quote
+from urllib.parse import quote as uri_quote, unquote as uri_unquote
 from contextlib import closing
 
 VERSION = "0.6.0"
@@ -37,7 +37,7 @@ AGENT_KEYS = ("up", "down", "left", "right", "enter", "esc", "ctrl+c", "shift+ta
 #    reader in history_page/glance_tail and resolve_agent_history evidence before it goes here.
 #  · AGENT_PROCESS_NAMES: executable names of a kind when it is not the kind itself (process-tree
 #    checks; interpreters such as node are looked through to the script name).
-TRANSCRIPT_PROVIDERS = ("claude", "codex")
+TRANSCRIPT_PROVIDERS = ("claude", "codex", "agy")
 AGENT_PROCESS_NAMES = {"cursor": ("cursor-agent", "cursor"), "agy": ("agy", "antigravity"), "kiro": ("kiro-cli", "kiro"),
                        "qodercli": ("qodercli", "qoder"), "copilot": ("copilot", "github-copilot"), "kilo": ("kilo", "kilocode")}
 SCRIPT_HOSTS = ("node", "bun", "deno", "python", "python3")
@@ -502,7 +502,7 @@ def herdr_box(prefix, agent):
     / "cancel", seen with Herdr 0.8.2 at 46 columns) and Herdr no longer recognises it. Typed text
     and Enter would then tick or pick an option instead of sending a message."""
     kind = agent.get("agent")
-    if kind not in ("claude", "codex"): return None
+    if kind not in ("claude", "codex", "agy"): return None
     view = box_before(lambda: read_screen(prefix, agent, 0, ansi=True).get("text", ""), kind)
     # A blind view is normally dropped (text there cannot be told from the placeholder), but a
     # queued follow-up screen is certain from plain text and must refuse the prompt either way.
@@ -557,7 +557,7 @@ def box_view(raw, kind):
     placeholder cannot be told from typed text: `blind` is then set. None for a non-text read."""
     if not isinstance(raw, str): return None
     plain, colored = screen_pair(raw)
-    box = claude_draft(plain, colored) if kind == "claude" else codex_draft(plain, colored)
+    box = claude_draft(plain, colored) if kind == "claude" else agy_draft(plain, colored) if kind == "agy" else codex_draft(plain, colored)
     tail = [x for x in plain.split("\n") if x.strip()][-4:]
     view = {"box": box, "menu": parse_menu(plain, kind) if box is None else None,
             "pasting": kind == "claude" and any(CLAUDE_PASTING.match(x) for x in tail)}
@@ -739,7 +739,7 @@ def screen_input(raw, kind):
     empty, None when the box is not on screen) and, only while the box is not there, the dialog
     parsed instead. `queued`: Codex's composer is there but holds its own queue (a put-aside question)."""
     plain, colored = screen_pair(raw)
-    box = claude_draft(plain, colored) if kind == "claude" else codex_draft(plain, colored)
+    box = claude_draft(plain, colored) if kind == "claude" else agy_draft(plain, colored) if kind == "agy" else codex_draft(plain, colored)
     view = {"box": box, "menu": parse_menu(plain, kind) if box is None else None}
     if kind == "codex" and codex_queued_inputs(plain.split("\n")): view["queued"] = True
     return view
@@ -747,8 +747,9 @@ def screen_input(raw, kind):
 
 def screen_dialog(menu, kind):
     """A dialog that waits for the person: an approval (Claude permission or folder trust, Codex
-    approval), the answer review, a Claude question (AskUserQuestion: tabs, a text row, a "Chat
-    about this" row or checkboxes), or a picker drawn in place of the input box (menu.picker).
+    approval, Antigravity permission), the answer review, a Claude / Antigravity question
+    (AskUserQuestion / ask_question: tabs, a text row, a "Chat about this" row or checkboxes), or
+    a picker drawn in place of the input box (menu.picker).
 
     Pickers count whoever opened them. Codex 0.163 puts up "Approaching rate limits / Switch to …?"
     on its own after a turn and Herdr calls the agent done; a /model the person opened looks the
@@ -756,7 +757,7 @@ def screen_dialog(menu, kind):
     message cannot go in, and the phone's queue has to wait: the answer card is the way out."""
     if not menu: return False
     if menu["kind"] in ("approval", "review") or menu.get("picker"): return True
-    return kind == "claude" and menu["kind"] == "question" and bool(
+    return kind in ("claude", "agy") and menu["kind"] == "question" and bool(
         menu["tabs"] or menu["multi"] or any(o["input"] or o["chat"] for o in menu["options"]))
 
 
@@ -765,17 +766,17 @@ SCREEN_MEMO = "screens-v1.json"
 
 
 def mark_screen_menus(prefix, found, state_dir):
-    """Herdr can call a Claude / Codex idle or done while a question or approval dialog is up: in a
+    """Herdr can call a Claude / Codex / Antigravity idle or done while a question or approval dialog is up: in a
     narrow pane the dialog's footer wraps and Herdr 0.8.2 no longer recognises it. Such an agent is
     reported "blocked" (with `screen: "menu"`, or "queued" for Codex's own held queue, and Herdr's
     own `herdr_status`), so the phone shows the answer card, holds queued messages and can answer it
     through the usual checked path.
 
-    Only idle/done Claude / Codex agents are read (their visible screen, one read each). One whose
+    Only idle/done Claude / Codex / Antigravity agents are read (their visible screen, one read each). One whose
     input box was on screen at least SCREEN_SETTLE seconds after Herdr's last state change for it
     is not read again until Herdr's state changes (a dialog only comes up after the agent worked);
     that note lives in the state folder. A failed read changes nothing."""
-    want = [a for a in found if agent_provider(a) in ("claude", "codex") and a.get("agent_status") in ("idle", "done")
+    want = [a for a in found if agent_provider(a) in ("claude", "codex", "agy") and a.get("agent_status") in ("idle", "done")
             and isinstance(a.get("terminal_id"), str)]
     path = state_dir / SCREEN_MEMO if state_dir else None
     memo = {}
@@ -921,7 +922,7 @@ def mutate(request, prefix, agent, state_dir):
                     raise BridgeError("没发出去：Agent 正等你确认，这时按 Shift+Tab 可能直接批准；先处理完再切换")
                 # Other agents: only when their own screen offers Shift+Tab (a footer hint); what it
                 # does there is theirs to say, so it is never sent blind.
-                if agent["agent"] not in ("claude", "codex") and not shift_tab_offered(read_screen(prefix, agent, 40).get("text", "")):
+                if agent["agent"] not in ("claude", "codex", "agy") and not shift_tab_offered(read_screen(prefix, agent, 40).get("text", "")):
                     raise BridgeError("没发出去：这个 Agent 的画面上没提到 Shift+Tab，不确定它会做什么")
             args = ["agent", "send-keys", agent["pane_id"], key]
         elif op == "exitAgent":
@@ -1007,7 +1008,8 @@ def mutate(request, prefix, agent, state_dir):
 
 # Read-only, allow-listed transcript adapters. Never reads provider credentials.
 def transcript_roots():
-    return [("codex", Path.home() / ".codex/sessions"), ("claude", Path.home() / ".claude/projects")]
+    return [("codex", Path.home() / ".codex/sessions"), ("claude", Path.home() / ".claude/projects"),
+            ("agy", Path.home() / ".gemini/antigravity-cli/brain")]
 
 
 
@@ -1019,7 +1021,7 @@ def process_snapshot(pid):
         before = (root / "stat").read_text().rsplit(") ", 1)[1].split()[19]
         argv = (root / "cmdline").read_bytes()[:65536].decode(errors="replace").split("\0")
         children = [int(x) for x in (root / "task" / str(pid) / "children").read_text().split()]
-        paths, active_threads = [], []
+        paths, active_threads, agy_threads = [], [], []
         for fd in list((root / "fd").iterdir())[:256]:
             try:
                 target = fd.readlink()
@@ -1029,20 +1031,27 @@ def process_snapshot(pid):
                 if (len(target.parts) >= 6 and target.parts[:3] == ("/", "tmp", "claude-"+str(os.getuid()))
                         and target.name == "tasks" and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", target.parent.name)):
                     active_threads.append(target.parent.name)
+                # Antigravity CLI keeps its active conversation's presence lock open.
+                if (target.suffix == ".lock" and target.parent.name == "presence"
+                        and target.parent.parent.name == "antigravity-cli"
+                        and re.fullmatch(UUID_RE, target.stem)):
+                    agy_threads.append(target.stem)
             except OSError: pass
         after = (root / "stat").read_text().rsplit(") ", 1)[1].split()[19]
-        return {"argv": argv, "children": children, "paths": paths, "cwd": str((root / "cwd").readlink()), "start":before, "active_threads":active_threads} if before == after else None
+        return {"argv": argv, "children": children, "paths": paths, "cwd": str((root / "cwd").readlink()), "start": before,
+                "active_threads": active_threads, "agy_threads": agy_threads} if before == after else None
     except (OSError, ValueError, IndexError): return None
 
 
 def explicit_session_ids(argv, provider):
     """Accept native CLI session switches, not UUIDs from arbitrary commands/prompts."""
     if provider not in TRANSCRIPT_PROVIDERS or not is_agent_process(argv, provider): return set()
-    switches = {"resume"} if provider == "codex" else {"--resume", "-r", "--session-id"}
+    switches = {"resume"} if provider == "codex" else {"--conversation"} if provider == "agy" else {"--resume", "-r", "--session-id"}
     ids = set()
     for i, arg in enumerate(argv):
         value = argv[i + 1] if arg in switches and i + 1 < len(argv) else ""
         if provider == "claude" and arg.startswith(("--resume=", "--session-id=")): value = arg.split("=", 1)[1]
+        if provider == "agy" and arg.startswith("--conversation="): value = arg.split("=", 1)[1]
         if re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", value): ids.add(value)
     return ids
 
@@ -1125,6 +1134,7 @@ def probe_pane(agent, prefix, provider):
                 found["cwd"] = found["cwd"] or snapshot.get("cwd", "")
                 found["paths"].update(snapshot["paths"])
                 if provider == "claude": found["active"].update(snapshot.get("active_threads", []))
+                elif provider == "agy": found["active"].update(snapshot.get("agy_threads", []))
             # A nested agent belongs to its parent, not to this pane.
             continue
         if snapshot: queue.extend((child, []) for child in snapshot["children"])
@@ -1318,8 +1328,8 @@ def active_threads_in_pane(pid, provider, expected_pid=None, expected_start=None
             verified=True
         argv=snapshot["argv"]
         if is_agent_process(argv, provider):
-            # Runtime directory beats startup --resume after /clear or /resume.
-            ids=set(snapshot.get("active_threads",[])) if provider=="claude" else set()
+            # Runtime directory / presence lock beats startup --resume/--conversation after in-app switch.
+            ids=set(snapshot.get("active_threads",[])) if provider=="claude" else set(snapshot.get("agy_threads",[])) if provider=="agy" else set()
             if not ids: ids=explicit_session_ids(argv,provider)
             candidates.append(ids)
             resumes.append(resume_path_in_argv(argv) if provider=="claude" else None)
@@ -1361,16 +1371,16 @@ def remote_active_history(workspace, provider="claude"):
 
 
 
-def catalog_entry(kind, root, path):
+def catalog_entry(kind, root, path, summaries=None):
     if path.is_symlink() or not path.resolve().is_relative_to(root): return None
-    stat = path.stat(); meta = record_meta(path, kind)
+    stat = path.stat(); meta = record_meta(path, kind, summaries=summaries) if summaries is not None else record_meta(path, kind)
     if not meta: return None
     key = hashlib.sha256((kind + ":" + str(path.relative_to(root))).encode()).hexdigest()
     return dict(meta, id=key, modified=stat.st_mtime, size=stat.st_size, _path=path)
 
 
-def safe_entry(kind, root, path):
-    try: return catalog_entry(kind, root, path)
+def safe_entry(kind, root, path, summaries=None):
+    try: return catalog_entry(kind, root, path, summaries=summaries)
     except (OSError, ValueError, TypeError, AttributeError): return None
 
 
@@ -1396,6 +1406,23 @@ def with_children(kind, root, parents):
 
 def catalog_for_history(record_id, provider, active_thread=None):
     # Locate by opaque digest / exact native id without reparsing unrelated chats.
+    if provider == "agy":
+        root = provider_root(provider)
+        if not root: return []
+        summaries = agy_summaries(root)
+        selected = []
+        for path in root.glob("*/.system_generated/logs/transcript.jsonl"):
+            key = hashlib.sha256((provider + ":" + str(path.relative_to(root))).encode()).hexdigest()
+            if key != record_id and (not active_thread or path.parents[2].name != active_thread): continue
+            value = safe_entry(provider, root, path, summaries=summaries)
+            if value: selected.append(value)
+        if selected:
+            parent_ids = {x["thread"] for x in selected}
+            for cid, info in summaries.items():
+                if info.get("parent") in parent_ids:
+                    child = safe_entry(provider, root, root / cid / ".system_generated/logs/transcript.jsonl", summaries=summaries)
+                    if child: selected.append(child)
+        return sorted({x["id"]: x for x in selected}.values(), key=lambda x: x["modified"], reverse=True)
     if provider != "claude": return transcript_catalog(write_cache=False)
     root = provider_root(provider)
     selected = []
@@ -1623,7 +1650,51 @@ def ch_standing(raw):
         value = raw.get(field)
         if isinstance(value, str) and value: out[field] = value[:limit]
     if raw.get("write") is True: out["write"] = True
+    # These two pick a mode instead of a path: without them the phone sends a plain `decide`,
+    # which ch refuses for every standing ask ("常开规则要用确认接口批准").
+    if raw.get("full") is True: out["full"] = True
+    if raw.get("workspace") is True: out["workspace"] = True
     return out or None
+
+
+CH_MODE_KINDS = {"guardian": "看护", "full": "完全访问", "workspace": "工作区 git"}
+CH_MODE_LIMIT = 20
+
+
+def ch_modes(control):
+    """The session modes in ch's rule file (full access, workspace git, guardian), read-only.
+
+    `ch __control-serve` omits them from its list and its `standing_remove` only knows ordinary
+    rules, so the phone shows these but can only point at the computer's `ch control` to close
+    them. Nothing here is written."""
+    raw = ch_private_read(Path(control) / "standing.json", 1024 * 1024)
+    if raw is None: return []
+    try: data = json.loads(raw)
+    except (ValueError, UnicodeDecodeError): return []
+    modes = data.get("modes") if isinstance(data, dict) else None
+    if not isinstance(modes, list): return []
+    now, out = time.time() * 1000, []
+    for item in modes[:CH_MODE_LIMIT]:
+        if not isinstance(item, dict): continue
+        kind, mode_id = item.get("kind"), item.get("id")
+        if kind not in CH_MODE_KINDS or not isinstance(mode_id, str) or not CH_APPROVAL_ID.fullmatch(mode_id): continue
+        target = item.get("target") if isinstance(item.get("target"), dict) else {}
+        expires = item.get("expires_at")
+        if expires is not None:
+            if not isinstance(expires, int) or isinstance(expires, bool): continue
+            if expires <= now: continue
+        approved = item.get("approved_at")
+        if not isinstance(approved, int) or isinstance(approved, bool): approved = None
+        project = target.get("project") if isinstance(target.get("project"), str) else None
+        account = target.get("account") if isinstance(target.get("account"), str) else None
+        session = target.get("session") if isinstance(target.get("session"), str) else None
+        out.append({"id": mode_id, "kind": kind, "name": CH_MODE_KINDS[kind],
+                    "session": session[:128] if session else None,
+                    "project": project[:4096] if project else None,
+                    "project_name": Path(project).name if project else None,
+                    "account": account[:200] if account else None,
+                    "expires_at_ms": expires, "approved_at": approved})
+    return out
 
 
 def ch_source(control):
@@ -1662,9 +1733,10 @@ def ch_approvals():
         for item in ch_pending(control): items.append(ch_approval_item(item, control, paused))
     items.sort(key=lambda x: (x["expires_at"], x["queued_ms"], x["id"]))
     server = any(os.path.exists(Path(control) / "control.sock") for control in controls)
+    modes = [mode for control in controls for mode in ch_modes(control)]
     return {"available": available, "paused": paused, "approvals": items[:CH_APPROVAL_MAX],
             "count": len(items), "truncated": len(items) > CH_APPROVAL_MAX,
-            "server": server, "now": int(time.time())}
+            "modes": modes[:CH_MODE_LIMIT], "server": server, "now": int(time.time())}
 
 
 def ch_summary():
@@ -1827,7 +1899,16 @@ def ch_console_request(request):
     if not isinstance(request_id, str) or not (1 <= len(request_id) <= 80): request_id = os.urandom(8).hex()
     if action in ("list", "hello", "pause", "resume", "ports_close_all", "ports_extend_all", "shutdown"):
         command = {"op": action}
-        return ch_console_call(command, request_id, retry=action in ("list", "hello"))
+        reply = ch_console_call(command, request_id, retry=action in ("list", "hello"))
+        # ch's service lists ordinary rules but not the session modes (full access, workspace
+        # git, guardian); they are read from its rule file here, read-only, for display.
+        if action == "list" and reply.get("ok") and isinstance(reply.get("result"), dict):
+            standing = reply["result"].get("standing")
+            if not isinstance(standing, dict):
+                standing = {"rules": [], "error": None}
+                reply["result"]["standing"] = standing
+            standing["modes"] = ch_modes(ch_console_target()[1])
+        return reply
     def uuid(name):
         value = request.get(name)
         if not isinstance(value, str) or not CH_APPROVAL_ID.fullmatch(value):
@@ -1886,7 +1967,14 @@ def scoped_records(provider, workspace, limit=12):
 
 def locate_thread(provider, thread, workspace):
     root = provider_root(provider)
-    if provider != "claude" or not root or not re.fullmatch(UUID_RE, thread or ""): return None
+    if not root or not re.fullmatch(UUID_RE, thread or ""): return None
+    if provider == "agy":
+        path = root / thread / ".system_generated/logs/transcript.jsonl"
+        if path.is_file():
+            value = safe_entry(provider, root, path)
+            if value and not value.get("parent"): return value
+        return None
+    if provider != "claude": return None
     preferred = claude_project_dir(root, workspace) / (thread + ".jsonl")
     for path in [preferred, *root.glob("*/" + thread + ".jsonl")]:
         if path.is_file():
@@ -1900,7 +1988,7 @@ def remote_resolve(items):
     out = {}
     for item in items[:32]:
         workspace, provider = item.get("workspace"), item.get("provider", "claude")
-        if not isinstance(workspace, str) or provider not in ("claude", "codex"): continue
+        if not isinstance(workspace, str) or provider not in TRANSCRIPT_PROVIDERS: continue
         active = remote_active_history(workspace, provider)
         record = locate_thread(provider, active.get("thread"), workspace) if active.get("status") == "matched" else None
         source = "native-process"
@@ -2234,8 +2322,82 @@ def text_content(value):
     return ""
 
 
-def record_meta(path, provider):
+AGY_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
+AGY_META_TAG_RE = re.compile(r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>")
+
+
+def agy_user_text(raw):
+    """Extract the person's own prompt text from an Antigravity CLI USER_INPUT record."""
+    if not isinstance(raw, str): return ""
+    found = AGY_USER_REQ_RE.search(raw)
+    if found: return found.group(1).strip()
+    return AGY_META_TAG_RE.sub("", raw).strip()
+
+
+def agy_unwrap_args(args):
+    """Antigravity compact transcript.jsonl encodes each tool arg value as a JSON string;
+    decode JSON-encoded strings back to native values so tools render identically to full logs."""
+    if not isinstance(args, dict): return {}
+    out = {}
+    for k, v in args.items():
+        if isinstance(v, str) and v and (v[0] in '"[{tfn0123456789-' and len(v) <= 200_000):
+            try: out[k] = json.loads(v); continue
+            except ValueError: pass
+        out[k] = v
+    return out
+
+
+def agy_summaries(brain_root):
+    """Read-only metadata from ~/.gemini/antigravity-cli/conversation_summaries.db: title, workspace
+    cwd, parent conversation id, role and run status. Never fails when the DB is missing or locked."""
+    db_path = Path(brain_root).parent / "conversation_summaries.db"
+    if not db_path.is_file() or db_path.is_symlink(): return {}
+    out = {}
+    try:
+        with closing(sqlite3.connect("file:" + uri_quote(str(db_path)) + "?mode=ro", uri=True, timeout=0.5)) as db:
+            for cid, title, uris, parent, role, status in db.execute(
+                    "SELECT conversation_id, title, workspace_uris, parent_conversation_id, agent_name, status FROM conversation_summaries"):
+                if not isinstance(cid, str) or not cid: continue
+                cwd = ""
+                try:
+                    parsed = json.loads(uris) if isinstance(uris, str) and uris else []
+                    first = parsed[0] if isinstance(parsed, list) and parsed and isinstance(parsed[0], str) else ""
+                    if first.startswith("file://"): cwd = uri_unquote(first[7:])
+                    elif first.startswith("/"): cwd = first
+                except ValueError: pass
+                out[cid] = {"title": str(title or "").strip()[:100], "cwd": cwd,
+                            "parent": str(parent or "").strip() or None, "role": str(role or "").strip()[:60],
+                            "status": str(status or "").strip()}
+    except (sqlite3.Error, OSError): pass
+    return out
+
+
+def record_meta(path, provider, summaries=None):
     meta = {"provider": provider, "thread": path.stem, "parent": None, "cwd": "", "title": "", "role": ""}
+    if provider == "agy":
+        thread = path.parents[2].name if len(path.parents) >= 3 else path.stem
+        meta["thread"] = thread
+        info = (summaries if summaries is not None else agy_summaries(path.parents[3] if len(path.parents) >= 4 else path.parent)).get(thread) or {}
+        if info:
+            meta["cwd"] = info.get("cwd", "")
+            meta["parent"] = info.get("parent")
+            meta["role"] = info.get("role", "")
+            meta["title"] = info.get("title", "")
+        if not meta["title"]:
+            read = 0
+            with path.open("rb") as stream:
+                for _ in range(96):
+                    line = stream.readline(2_000_001); read += len(line)
+                    if not line or len(line) > 2_000_000 or read > 4_000_000: break
+                    try: row = json.loads(line)
+                    except (ValueError, UnicodeError): continue
+                    if isinstance(row, dict) and row.get("type") == "USER_INPUT":
+                        title = agy_user_text(row.get("content", ""))
+                        if title:
+                            meta["title"] = glance_line(title, 100) or title[:100]
+                            break
+        meta["title"] = meta["title"] or meta["role"] or ("对话 · " + (Path(meta["cwd"]).name or str(meta["thread"])[:8]))
+        return meta
     read = 0
     seen_meta = False
     start = 0
@@ -2310,13 +2472,20 @@ def transcript_catalog(write_cache=True):
     for provider, root in transcript_roots():
         root = root.resolve()
         if not root.is_dir(): continue
-        for path in root.rglob("*.jsonl"):
+        summaries = agy_summaries(root) if provider == "agy" else None
+        paths = root.glob("*/.system_generated/logs/transcript.jsonl") if provider == "agy" else root.rglob("*.jsonl")
+        for path in paths:
             try:
                 if path.is_symlink() or not path.resolve().is_relative_to(root): continue
                 stat = path.stat()
                 key = hashlib.sha256((provider + ":" + str(path.relative_to(root))).encode()).hexdigest()
-                saved = cache.get(key, {}); stamp = [stat.st_mtime_ns, stat.st_size]
-                meta = saved.get("meta") if saved.get("stamp") == stamp else record_meta(path, provider)
+                saved = cache.get(key, {})
+                if provider == "agy":
+                    info = summaries.get(path.parents[2].name) or {}
+                    stamp = [stat.st_mtime_ns, stat.st_size, info.get("title", ""), info.get("cwd", ""), info.get("parent") or ""]
+                else:
+                    stamp = [stat.st_mtime_ns, stat.st_size]
+                meta = saved.get("meta") if saved.get("stamp") == stamp else (record_meta(path, provider, summaries=summaries) if summaries is not None else record_meta(path, provider))
                 if not meta: continue
                 new_cache[key] = {"stamp": stamp, "meta": meta}
                 entries.append(dict(meta, id=key, modified=stat.st_mtime, size=stat.st_size, _path=path))
@@ -2372,16 +2541,50 @@ def slash_record_text(content):
 
 
 def normalize_record(row, provider, offset):
-    timestamp = row.get("timestamp", ""); result = []
+    timestamp = row.get("timestamp") or row.get("created_at") or ""; result = []
     def add(kind, text, title="", call_id="", phase=""):
         if not text: return
         item = {"id": str(offset) + ":" + str(len(result)), "kind": kind,
                 "text": text.encode("utf-8")[:16000].decode("utf-8", errors="ignore"), "title": title, "call_id": call_id,
                 "timestamp": timestamp, "truncated": len(text.encode("utf-8")) > 16000}
-        # Codex marks progress notes ("commentary") vs the turn's reply ("final_answer");
+        # Codex / Antigravity mark progress notes ("commentary") vs the turn's reply ("final_answer");
         # the UI folds the former and highlights the latter.
         if phase: item["phase"] = phase
         result.append(item)
+    if provider == "agy":
+        kind = row.get("type")
+        step = row.get("step_index")
+        if kind == "USER_INPUT":
+            text = agy_user_text(row.get("content", ""))
+            media = row.get("media") if isinstance(row.get("media"), list) else []
+            pictures = [i for i, m in enumerate(media) if isinstance(m, dict) and str(m.get("mime_type", "")).startswith("image/") and isinstance(m.get("uri"), str) and m.get("uri")]
+            if text: add("user", text)
+            if pictures: attach_images(result, "user", pictures, add)
+        elif kind == "PLANNER_RESPONSE":
+            # Private thinking is omitted (same rule as Claude/Codex).
+            calls = row.get("tool_calls") if isinstance(row.get("tool_calls"), list) else []
+            content = row.get("content")
+            if isinstance(content, str) and content.strip():
+                add("assistant", content, phase="commentary" if calls else "final_answer")
+            for idx, tc in enumerate(calls):
+                if not isinstance(tc, dict): continue
+                name = str(tc.get("name") or "工具调用")
+                args = agy_unwrap_args(tc.get("args"))
+                cid = ("agy:%d" % (step + 1 + idx)) if isinstance(step, int) and not isinstance(step, bool) else ""
+                cmd = args.get("CommandLine") if name == "run_command" and isinstance(args.get("CommandLine"), str) else None
+                add("tool", cmd if cmd is not None else json.dumps(args, ensure_ascii=False, indent=2), name, cid)
+            if not calls and not (isinstance(content, str) and content.strip()) and isinstance(row.get("error"), str) and row["error"].strip():
+                add("result", row["error"].strip(), "执行失败")
+        elif kind == "GENERIC" and row.get("source") == "MODEL":
+            cid = ("agy:%d" % step) if isinstance(step, int) and not isinstance(step, bool) else ""
+            text = str(row.get("content") or "")
+            err = str(row.get("error") or "").strip()
+            if err and err not in text: text = (text.rstrip() + "\n" + err).strip() if text.strip() else err
+            failed = bool(err) or row.get("status") == "ERROR"
+            add("result", text, "执行失败" if failed else "执行结果", cid)
+        elif kind == "ERROR_MESSAGE" and isinstance(row.get("error"), str) and row["error"].strip():
+            add("result", row["error"].strip(), "执行失败")
+        return result
     if provider == "codex":
         if row.get("type") != "response_item": return []
         value = row.get("payload", {}); kind = value.get("type")
@@ -2503,7 +2706,7 @@ def history_page(request, catalog):
 GLANCE_ITEMS = 40
 GLANCE_WINDOWS = (262_144, 1_048_576)  # bytes from the end; the larger one only when the tail had no reply
 GLANCE_TEXT = 160
-EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit_file", "write_file"}
 
 
 def glance_line(text, limit=GLANCE_TEXT):
@@ -2558,21 +2761,22 @@ def glance_tool(title, text):
         except ValueError: args = None
     if not isinstance(args, dict): args = {}
     def base(value): return Path(str(value)).name if value else ""
-    if name in ("Bash", "exec_command", "shell", "local_shell", "container.exec", "shell_command", "BashOutput"):
-        command = args.get("command") or args.get("cmd") or text
+    if name in ("Bash", "exec_command", "shell", "local_shell", "container.exec", "shell_command", "BashOutput", "run_command"):
+        command = args.get("command") or args.get("cmd") or args.get("CommandLine") or text
         if isinstance(command, list): command = " ".join(str(x) for x in command)
         return {"verb": "run", "text": glance_line(command, 120)}
     if name == "apply_patch":
         return {"verb": "edit", "text": ", ".join(base(f.strip()) for f in PATCH_FILE_RE.findall(str(text))[:3])}
-    if name in EDIT_TOOLS: return {"verb": "edit", "text": base(args.get("file_path") or args.get("notebook_path"))}
-    if name in ("Read", "NotebookRead"): return {"verb": "read", "text": base(args.get("file_path"))}
+    if name in EDIT_TOOLS: return {"verb": "edit", "text": base(args.get("file_path") or args.get("notebook_path") or args.get("Path"))}
+    if name in ("Read", "NotebookRead", "read_file"): return {"verb": "read", "text": base(args.get("file_path") or args.get("Path"))}
     if name in ("Grep", "Glob", "LS"): return {"verb": "search", "text": glance_line(args.get("pattern") or args.get("path") or "", 80)}
-    if name in ("WebFetch", "WebSearch", "web_search"): return {"verb": "web", "text": glance_line(args.get("query") or args.get("url") or "", 80)}
-    if name in ("Task", "Agent", "spawn_agent", "spawn_agents"): return {"verb": "agent", "text": glance_line(args.get("description") or args.get("prompt") or args.get("message") or "", 80)}
+    if name in ("WebFetch", "WebSearch", "web_search", "search_web"): return {"verb": "web", "text": glance_line(args.get("query") or args.get("url") or "", 80)}
+    if name in ("Task", "Agent", "spawn_agent", "spawn_agents", "invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm"):
+        return {"verb": "agent", "text": glance_line(args.get("description") or args.get("Role") or args.get("prompt") or args.get("Prompt") or args.get("message") or "", 80)}
     if name in ("TodoWrite", "update_plan"): return {"verb": "plan", "text": ""}
-    if name in ("sleep", "wait", "TaskOutput", "write_stdin"): return {"verb": "wait", "text": ""}
-    if name in ("send_message", "followup_task"): return {"verb": "agent", "text": glance_line(args.get("message") or "", 80)}
-    if name in ("AskUserQuestion", "request_user_input", "request_user_input_async"):
+    if name in ("sleep", "wait", "TaskOutput", "write_stdin", "manage_task", "schedule"): return {"verb": "wait", "text": glance_line(args.get("Action") or args.get("Prompt") or "", 80)}
+    if name in ("send_message", "followup_task"): return {"verb": "agent", "text": glance_line(args.get("message") or args.get("Message") or "", 80)}
+    if name in ("AskUserQuestion", "request_user_input", "request_user_input_async", "ask_question"):
         questions = args.get("questions") if isinstance(args.get("questions"), list) else []
         first = questions[0] if questions and isinstance(questions[0], dict) else {}
         return {"verb": "ask", "text": glance_line(first.get("question") or first.get("title") or first.get("header") or args.get("question") or "", 140)}
@@ -2585,8 +2789,8 @@ def glance_edits(item, files):
     if item["title"] not in EDIT_TOOLS: return
     try: args = json.loads(item["text"])
     except ValueError: return
-    if isinstance(args, dict) and (args.get("file_path") or args.get("notebook_path")):
-        files.add(str(args.get("file_path") or args.get("notebook_path")))
+    if isinstance(args, dict) and (args.get("file_path") or args.get("notebook_path") or args.get("Path")):
+        files.add(str(args.get("file_path") or args.get("notebook_path") or args.get("Path")))
 
 
 def glance_tail(path, provider, window, modes=None):
@@ -2656,7 +2860,7 @@ def glance_summary(items):
 def glance_path(item):
     """The transcript an item names: under the provider root, matching both record id and thread."""
     provider, thread, record_id = item.get("provider"), item.get("thread"), item.get("record_id")
-    if provider not in ("claude", "codex") or not isinstance(thread, str) or not re.fullmatch(UUID_RE, thread):
+    if provider not in TRANSCRIPT_PROVIDERS or not isinstance(thread, str) or not re.fullmatch(UUID_RE, thread):
         return None
     if not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{64}", record_id): return None
     root = provider_root(provider)
@@ -2664,6 +2868,8 @@ def glance_path(item):
     if provider == "claude":
         cwd = item.get("cwd") if isinstance(item.get("cwd"), str) else ""
         paths = ([claude_project_dir(root, cwd) / (thread + ".jsonl")] if cwd else []) + list(root.glob("*/" + thread + ".jsonl"))
+    elif provider == "agy":
+        paths = [root / thread / ".system_generated/logs/transcript.jsonl"]
     else:
         paths = list(root.glob("*/*/*/rollout-*" + thread + ".jsonl"))
     for path in paths:
@@ -2892,6 +3098,7 @@ def codex_kid_row(row, events):
 
 def kid_parent_events(path, provider):
     """Open/closed sub-agent records from the parent transcript, read incrementally."""
+    if provider not in ("claude", "codex"): return {}
     state = kids_state(); info = path.stat()
     key = hashlib.sha256((provider + ":" + str(path)).encode()).hexdigest()[:32]
     entry = state["parents"].get(key)
@@ -3038,10 +3245,49 @@ def claude_kid_files(path):
     return [(child, claude_kid_link(child), child.stem.removeprefix("agent-")) for child in names if not child.is_symlink()]
 
 
+def agy_kid_tail(path):
+    """'done' when an Antigravity sub-agent's newest step finished its reply, 'busy' mid-turn, '' else."""
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        stream.seek(max(0, size - KIDS_TAIL)); data = stream.read(KIDS_TAIL)
+    for line in reversed(data.split(b"\n")):
+        if not line: continue
+        try: row = json.loads(line)
+        except (ValueError, UnicodeError): continue
+        if not isinstance(row, dict): continue
+        kind = row.get("type")
+        if kind not in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"): continue
+        if row.get("status") == "RUNNING": return "busy"
+        if kind == "USER_INPUT": return "busy"
+        if kind == "PLANNER_RESPONSE":
+            if row.get("tool_calls"): return "busy"
+            return "done" if row.get("status") == "DONE" else "busy"
+        return "busy"
+    return ""
+
+
+def agy_kid_files(thread, root, summaries=None):
+    info = summaries if summaries is not None else agy_summaries(root)
+    out = []
+    for cid, meta in info.items():
+        if meta.get("parent") != thread: continue
+        child = root / cid / ".system_generated/logs/transcript.jsonl"
+        if child.is_file() and not child.is_symlink():
+            out.append((child, "", cid))
+    return out
+
+
 def kid_self(entry, now=None):
     """Whether a sub-agent record itself still runs: its own tail, then its parent's record."""
     path, provider = entry["_path"], entry["provider"]
     info = path.stat(); now = now or time.time()
+    if provider == "agy":
+        tail = agy_kid_tail(path)
+        root = provider_root("agy")
+        status = (agy_summaries(root).get(entry.get("thread") or "") or {}).get("status") if root else ""
+        if status == "CASCADE_RUN_STATUS_IDLE" and tail != "busy": return {"running": False}
+        if status == "CASCADE_RUN_STATUS_RUNNING" and now - info.st_mtime < KIDS_QUIET: return {"running": True}
+        return {"running": kid_running(now - info.st_mtime, info.st_mtime, tail, None)}
     tail = claude_kid_tail(path) if provider == "claude" else codex_kid_tail(path)
     parent = None
     try:
@@ -3097,20 +3343,28 @@ def kids_report(path, provider, thread, now=None):
     if transfers and Path(path).is_relative_to(transfers): root = transfers
     if not root or not path: return {"total": 0, "running": 0, "items": []}
     now = now or time.time()
+    summaries = agy_summaries(root) if provider == "agy" else None
     events = kid_parent_events(path, provider)
-    files = claude_kid_files(path) if provider == "claude" else codex_kid_files(path, thread, root)
+    files = claude_kid_files(path) if provider == "claude" else agy_kid_files(thread, root, summaries) if provider == "agy" else codex_kid_files(path, thread, root)
     rows, seen = [], set()
     for child, link, agent in files:
         try:
             info = child.stat()
             parent = events.get(link) or next((v for v in events.values() if agent and v.get("agent") == agent), None)
-            tail = claude_kid_tail(child) if provider == "claude" else codex_kid_tail(child)
+            tail = claude_kid_tail(child) if provider == "claude" else agy_kid_tail(child) if provider == "agy" else codex_kid_tail(child)
         except OSError: continue
         if provider == "codex":
             meta = kid_meta(provider, root, child, info)
             if not meta: continue
             parent = events.get(meta.get("role") or "")
             if parent: seen.add(meta["role"])
+        elif provider == "agy":
+            meta = safe_entry(provider, root, child, summaries=summaries)
+            if not meta: continue
+            status = (summaries.get(agent) or {}).get("status", "")
+            running = False if (status == "CASCADE_RUN_STATUS_IDLE" and tail != "busy") else True if (status == "CASCADE_RUN_STATUS_RUNNING" and now - info.st_mtime < KIDS_QUIET) else kid_running(now - info.st_mtime, info.st_mtime, tail, None)
+            rows.append({"running": running, "at": info.st_mtime, "path": child, "info": info, "meta": meta})
+            continue
         else:
             meta = None
             if link: seen.add(link)
@@ -3669,9 +3923,9 @@ def screen_bg(text):
 #   Codex 0.16x      "• Working (12s • esc to interrupt)", "◦ Exploring the code (1m 02s • esc to interrupt)"
 # A finished line ("✻ Crunched for 7s", "• Ran npm test") has neither the ellipsis nor the interrupt
 # hint and is not activity. Only the bottom of the screen counts, the newest match wins.
-SCREEN_ACTIVITY_RE = re.compile(r"^\s*[·•◦✢✳✶✻✽*∗⏺]\s+(?P<verb>[^\s(…][^(…]{0,60}?)\s*(?P<dots>…|\.\.\.)?\s*(?:\((?P<inner>[^()]{0,160})\))?\s*$")
+SCREEN_ACTIVITY_RE = re.compile(r"^\s*[·•◦✢✳✶✻✽*∗⏺\u2801-\u28ff]\s+(?P<verb>[^\s(…][^(…]{0,60}?)\s*(?P<dots>…|\.\.\.)?\s*(?:\((?P<inner>[^()]{0,160})\))?\s*$")
 SCREEN_TIME_RE = re.compile(r"^(?:(\d{1,3})h\s*)?(?:(\d{1,4})m\s*)?(?:(\d{1,5})s)?$")
-SCREEN_UNDER_RE = re.compile(r"^\s+(?:⎿|[◻◼☐☑☒✔✓□■]|Tip:|…)|^\s{4,}\S")
+SCREEN_UNDER_RE = re.compile(r"^\s+(?:⎿|[◻◼☐☑☒✔✓□■]|Tip:|…)|^\s*└\s+|^\s{4,}\S")
 SCREEN_TOKENS_RE = re.compile(r"([↑↓])\s*([\d.,]{1,9}\s?[kKmM]?)\s*tokens?\b")
 
 
@@ -3679,11 +3933,11 @@ def screen_activity(text):
     """{"verb", "seconds"?, "tokens"?, "dir"?, "thinking"?, "line"} from the agent's live status line at
     the bottom of a screen, or None when there is none (idle, a dialog, a finished line)."""
     lines = screen_lines(text)
-    # Claude draws it just above its input box (a todo list may sit between): only those lines count,
-    # so a bullet in the conversation above never reads as activity. Elsewhere: the bottom lines.
+    # Claude and Antigravity draw it just above their input box (a todo list or tip may sit between):
+    # only those lines count, so a bullet in the conversation above never reads as activity.
     rules = [i for i, x in enumerate(lines) if RULE_RE.match(x)]
     box = next((rules[k - 1] for k in range(len(rules) - 1, 0, -1)
-                if any(x.lstrip().startswith("❯") for x in lines[rules[k - 1] + 1:rules[k]])), None)
+                if any(x.lstrip().startswith(("❯", ">")) for x in lines[rules[k - 1] + 1:rules[k]])), None)
     if box is not None:
         # Walking up from the box past its todo list / tip lines, the first other line must be it.
         above = [x for x in lines[max(0, box - 14):box] if x.strip()]
@@ -3730,6 +3984,11 @@ def screen_activity(text):
 # "Pursuing goal (5m)", "Goal paused (/goal resume)", …
 CLAUDE_MODES = {"manual mode": "default", "accept edits": "acceptEdits", "plan mode": "plan", "auto mode": "auto",
                 "bypass permissions": "bypassPermissions", "don't ask": "dontAsk"}
+AGY_MODES = {"default": "default", "accept-edits": "acceptEdits", "accept edits": "acceptEdits",
+             "auto": "auto", "plan": "plan", "bypass": "bypassPermissions", "bypass permissions": "bypassPermissions"}
+AGY_MODE_RE = re.compile(r"(?:^|\s)(default|accept[- ]edits|auto|plan|bypass(?: permissions)?)(?=\s*·|\s*$)", re.I)
+AGY_FOOTER_RE = re.compile(r"(?i)\?\s*for shortcuts|esc to cancel|esc to interrupt|\b(?:default|accept[- ]edits|auto|plan|bypass)\s*·")
+AGY_MENU_ROW = re.compile(r"^>[ \t]*\d{1,2}\.[ \t]")
 CLAUDE_MODE_RE = re.compile(r"(?:⏵⏵|⏸)\s*(manual mode|accept edits|plan mode|auto mode|bypass permissions|don't ask)(?: on)?")
 CLAUDE_GOAL_RE = re.compile(r"/goal active(?: \(([^)]{1,20})\))?")
 CODEX_PLAN_RE = re.compile(r"\b(Plan|Pair Programming|Execute) mode\b(?: \(shift ?\+ ?tab to cycle\))?")
@@ -3856,6 +4115,46 @@ def codex_draft(text, ansi):
     return "" if len(body) == 1 and placeholder_only(after) else draft
 
 
+def agy_box_bounds(lines):
+    """(top_rule, bottom_rule) of Antigravity CLI's input box (two rules around a '>' line at the
+    bottom of the screen), or None when no input box is on screen."""
+    rules = [i for i, x in enumerate(lines) if RULE_RE.match(x)]
+    for j in reversed(rules):
+        if len(lines) - 1 - j > 6: break
+        before = [i for i in rules if i < j]
+        if not before: break
+        top = before[-1]
+        if not 1 <= j - top - 1 <= 16: continue
+        first = lines[top + 1].lstrip()
+        if first.startswith(">") and not AGY_MENU_ROW.match(first):
+            return top, j
+    return None
+
+
+def agy_footer(lines):
+    """Lines under Antigravity CLI's input box, or None when no box is on screen."""
+    bounds = agy_box_bounds(lines)
+    if bounds is None: return None
+    foot = lines[bounds[1] + 1:bounds[1] + 7]
+    return foot if any(AGY_FOOTER_RE.search(x) for x in foot) or not any(x.strip() for x in foot) else None
+
+
+def agy_draft(text, ansi):
+    """Text already in Antigravity CLI's input box ("" when empty), or None without the box."""
+    lines, colored = str(text or "").split("\n"), str(ansi or "").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+        if len(colored) > len(lines): colored.pop()
+    bounds = agy_box_bounds(lines)
+    if bounds is None: return None
+    body = list(range(bounds[0] + 1, bounds[1]))
+    draft = "\n".join([lines[body[0]].lstrip()[1:]] + [lines[i] for i in body[1:]]).strip(" \u00a0\n\t")
+    if not draft: return ""
+    first = colored[body[0]] if len(colored) == len(lines) else ""
+    after = first.split(">", 1)[1] if ">" in first else ""
+    return "" if len(body) == 1 and placeholder_only(after) else draft
+
+
 def shift_tab_offered(text):
     """An agent's footer (the bottom lines of its screen) names Shift+Tab as one of its keys."""
     return any(SHIFT_TAB_HINT.search(x) for x in screen_lines(text)[-8:])
@@ -3865,8 +4164,15 @@ def screen_modes(text, provider):
     """{agent, permission|collaboration, goal, cycle} from the footer, or None when it is not on screen.
     Other agents: {agent, generic, cycle} when their footer offers Shift+Tab, else None."""
     lines = screen_lines(text)
-    if provider and provider not in ("claude", "codex"):
+    if provider and provider not in ("claude", "codex", "agy"):
         return {"agent": provider, "generic": True, "cycle": True} if shift_tab_offered(text) else None
+    if provider == "agy":
+        foot = agy_footer(lines)
+        if foot is None: return None
+        joined = "\n".join(foot)
+        found = AGY_MODE_RE.search(joined)
+        permission = AGY_MODES.get(found.group(1).lower()) if found else ("default" if ("? for shortcuts" in joined or "esc to cancel" in joined) else None)
+        return {"agent": "agy", "permission": permission, "goal": None, "cycle": True}
     if provider == "claude":
         foot = claude_footer(lines)
         if foot is None: return None
@@ -3894,6 +4200,7 @@ def screen_modes(text, provider):
 def transcript_modes(row, provider, modes):
     """Mode settings a transcript row records (the newest row wins): Claude writes permissionMode
     on user entries; Codex writes collaboration mode and approval settings in each turn_context."""
+    if provider == "agy": return
     if provider == "claude":
         mode = row.get("permissionMode")
         if isinstance(mode, str) and mode in CLAUDE_MODES.values(): modes["permission"] = mode; modes["at"] = row.get("timestamp") or ""
@@ -3947,9 +4254,9 @@ def resolve_one(agent, prefix, links=None):
 
 def resolve_probed(agent, prefix, probe, catalog_out):
     provider = agent_provider(agent)
-    # Fast path: a local Claude keeps its current runtime session directory open, which
-    # already reflects /clear and /resume; locate just that file instead of scanning all.
-    if provider == "claude" and not history_route(probe) and len(probe["active"]) == 1:
+    # Fast path: a local Claude keeps its runtime session dir open, and Antigravity keeps its
+    # presence lock open, both reflecting /clear and /resume; locate just that file instead of scanning all.
+    if provider in ("claude", "agy") and not history_route(probe) and len(probe["active"]) == 1:
         thread = next(iter(probe["active"]))
         entry = locate_thread(provider, thread, probe["cwd"] or agent.get("foreground_cwd") or agent.get("cwd") or "")
         if entry: return dict(matched(entry, "native-process"), record=public_record(entry))
@@ -4258,17 +4565,18 @@ def parse_menu(text, provider=""):
     last_real = next((r for r in reversed(run) if r["n"] != chat), None)
     for row in run:
         row["chat"] = row["n"] == chat
-        # Only Claude question dialogs have a text row; elsewhere typed letters may be shortcuts (y/n/p).
-        row["input"] = provider == "claude" and kind == "question" and (
-            bool(MENU_INPUT.match(row["label"])) or row["n"] == (chat or 0) - 1 or bool(multi and submit and row is last_real))
+        # Claude and Antigravity question dialogs have a text row ("Other" / "Type something");
+        # elsewhere typed letters may be shortcuts (y/n/p).
+        row["input"] = provider in ("claude", "agy") and kind == "question" and (
+            bool(MENU_INPUT.match(row["label"])) or (provider == "claude" and (row["n"] == (chat or 0) - 1 or bool(multi and submit and row is last_real))))
     stable = [kind, multi, context, [(r["n"], r["label"]) for r in run if not r["input"]]]
     esc = menu_esc(lines, run, last_line)
     # A plain single-choice picker in place of the input box: Codex "Approaching rate limits / Switch
-    # to … for lower credit usage?" (enter select · esc back), Codex / Claude /model, Claude's
-    # rate-limit options. One choice, no text row, and the key hint says so. Its title line goes in
-    # front of the question, so the card says what it is about.
+    # to … for lower credit usage?" (enter select · esc back), Codex / Claude / Antigravity /model,
+    # Claude's rate-limit options. One choice, no text row, and the key hint says so. Its title line
+    # goes in front of the question, so the card says what it is about.
     hint = " ".join(x.strip() for x in lines[last_line + 1:last_line + 14])
-    picker = (provider in ("claude", "codex") and kind == "question" and not multi and not tabs and chat is None and not any(r["input"] for r in run)
+    picker = (provider in ("claude", "codex", "agy") and kind == "question" and not multi and not tabs and chat is None and not any(r["input"] for r in run)
               and bool(MENU_KEYS.search(hint)) and not MENU_NOT_PICKER.search(hint + " " + " ".join(context)))
     # The title: the first row of the paragraph the question is in (rows above a blank one, such as
     # the echoed "/model", belong to something else).
@@ -4731,17 +5039,41 @@ def prompt_images(images, request, prefix, agent):
         files.append((path, match.group(2)))
     probe = probe_pane(agent, prefix, agent_provider(agent) or "")
     if not probe["ok"]: raise BridgeError("没发出去：看不清这个窗格运行在哪台电脑上，刷新后再试")
-    if probe["route"]: return [("remote", share_image(path, sha)) for path, sha in files]
+    if probe["route"]:
+        account = ch_pane_account(probe)
+        if not account:
+            raise BridgeError("没发出去：认不出这个 ch 会话属于哪个账户，图片会存到默认账户、远端会话取不到；刷新后再试")
+        return [("remote", share_image(path, sha, account)) for path, sha in files]
     if probe["remote"] or request.get("remote"):
         raise BridgeError("没发出去：这个窗格连着别的电脑，又不是 ch 路由，图片传不过去")
     return [("local", str(path)) for path, _ in files]
 
 
-def share_image(path, sha):
+def ch_pane_account(probe):
+    """The ch account (host name) a routed pane's session runs on, for `ch --host <name>`.
+
+    ch keeps attachments per account. A picture cached without `--host` lands in the default
+    account's state, and the remote session's fetch bridge, bound to its own account, answers
+    "attachment unavailable". ch's relay names the host in its resume command; a live SSH
+    attach only carries the destination, which is matched against the targets `ch hosts` prints.
+    None when neither identifies exactly one account."""
+    resume = probe.get("ch_resume")
+    if isinstance(resume, dict) and isinstance(resume.get("host"), str) and CH_HOST.fullmatch(resume["host"]):
+        return resume["host"]
+    route = probe.get("route") or probe.get("relay_route")
+    ssh = route.get("ssh") if isinstance(route, dict) else None
+    destination = ssh[-1] if isinstance(ssh, list) and ssh and isinstance(ssh[-1], str) else None
+    if not destination: return None
+    names = {row["name"] for row in ch_host_list() if row.get("target") == destination}
+    return names.pop() if len(names) == 1 else None
+
+
+def share_image(path, sha, host=None):
     binary = shutil.which("ch") or str(Path.home() / ".local/bin/ch")
+    command = [binary] + (["--host", host] if host else []) + ["share-image", str(path)]
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
     try:
-        result = subprocess.run([binary, "share-image", str(path)], capture_output=True, text=True, timeout=20, env=env)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BridgeError("没发出去：图片没能交给 ch 共享（找不到 ch 或超时）") from exc
     address = result.stdout.strip()
@@ -4833,6 +5165,16 @@ def transcript_image(entry, item, block, variant):
         stream.seek(offset); line = stream.readline(40_000_001)
     try: row = json.loads(line)
     except ValueError as exc: raise BridgeError("这张图片在记录里已经找不到了") from exc
+    if entry["provider"] == "agy":
+        media = row.get("media")
+        item_media = media[block] if isinstance(media, list) and 0 <= block < len(media) and isinstance(media[block], dict) else None
+        uri = str((item_media or {}).get("uri") or "")
+        if uri.startswith("file://"): uri = uri_unquote(uri[7:])
+        agy_root = entry["_path"].parents[3] if len(entry["_path"].parents) >= 4 else Path.home() / ".gemini/antigravity-cli"
+        path = owned_file(Path(uri), agy_root, 40_000_000) if uri.startswith("/") else None
+        if not path: raise BridgeError("这张图片在记录里已经找不到了")
+        mime = str(item_media.get("mime_type") or IMAGE_TYPES.get(path.suffix.lstrip(".").lower(), ""))
+        return image_payload(path.read_bytes(), mime, variant)
     content = (row.get("payload", {}) if entry["provider"] == "codex" else row.get("message", {})).get("content")
     found = embedded_image(content[block]) if isinstance(content, list) and 0 <= block < len(content) else None
     if not found: raise BridgeError("这张图片在记录里已经找不到了")
@@ -5034,6 +5376,8 @@ def view_secret(path):
     low = name.lower()
     if parent == ".codex" and low.startswith(("auth", "config")): return True
     if parent == ".claude" and (low.startswith(".credentials") or low.startswith("settings")): return True
+    if parent == "antigravity-cli" and (low.startswith(("settings", "jetski_state", "oauth")) or low.endswith(".pbtxt")): return True
+    if parent == ".gemini" and ("oauth" in low or "credentials" in low or "accounts" in low): return True
     if low == ".claude.json" or low.startswith(".claude.json."): return True
     return bool(VIEW_SECRET_NAME.match(name))
 
@@ -5092,7 +5436,7 @@ def view_request(request):
     path = request.get("path"); base = request.get("cwd")
     if base is not None and (not isinstance(base, str) or len(base) > 4096): raise BridgeError("Invalid cwd")
     provider = request.get("provider", "claude")
-    if provider not in ("claude", "codex"): raise BridgeError("Invalid provider")
+    if provider not in TRANSCRIPT_PROVIDERS: raise BridgeError("Invalid provider")
     record = request.get("record_id")
     if request.get("remote") is not None:
         context = request["remote"]; route = route_for_context(context); prefix = "remote:" + route["key"] + ":"
@@ -5249,11 +5593,11 @@ def remote_files_op(params, stream):
 # tab (or workspace) in that directory without stealing focus; `herdr agent start`
 # launches the canonical codex/claude executable, and for ch the fixed text `ch new` is
 # typed into the brand-new shell pane. Nothing the phone sends is ever run as a command.
-CREATE_KINDS = ("codex", "claude", "ch")
+CREATE_KINDS = ("codex", "claude", "agy", "ch")
 # Other kinds `herdr agent start --kind` accepts (Herdr 0.8.2), offered only when their executable
 # is on this computer. Herdr starts its canonical executable for the kind; "cursor" is left out
 # because a `cursor` on PATH is usually the editor, not the agent.
-CREATE_MORE = ("opencode", "gemini", "pi", "devin", "agy", "cline", "omp", "mastracode", "copilot", "kimi", "kiro",
+CREATE_MORE = ("opencode", "gemini", "pi", "devin", "cline", "omp", "mastracode", "copilot", "kimi", "kiro",
                "droid", "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "maki")
 CREATE_KEYS = {"v", "op", "session", "id", "kind", "cwd", "workspace", "resume", "ch_host"}
 CREATE_BUDGET = 26.0   # seconds for one create at most; the app waits 35 s for any request
@@ -5386,7 +5730,7 @@ def create_dir(raw):
 # built here from those checked tokens only: Herdr's `agent start` gets the agent arguments as argv
 # items after `--` (claude --resume <id> / codex resume <id>), and the ch / tmux text is fixed words
 # plus the two checked tokens (no shell characters can get through the patterns).
-RESUME_KINDS = ("claude", "codex", "ch")
+RESUME_KINDS = ("claude", "codex", "agy", "ch")
 RESUME_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CH_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 CH_CONFIG_LIMIT = 262_144
@@ -5432,12 +5776,14 @@ def ch_host_list():
 def resume_spec(raw, kind):
     """The checked conversation to pick up and how: {kind, id, args} (agent arguments) or, for ch,
     {kind, id, host, command}. Raises 没继续：… for anything else."""
-    if kind not in RESUME_KINDS: raise BridgeError("没继续：只有 Claude、Codex 和 ch 的对话能接着聊")
+    if kind not in RESUME_KINDS: raise BridgeError("没继续：只有 Claude、Codex、Antigravity 和 ch 的对话能接着聊")
     if not isinstance(raw, dict) or not raw.get("id") or set(raw) - ({"id", "host"} if kind == "ch" else {"id"}):
         raise BridgeError("没继续：要继续哪段对话没说清楚")
     rid = raw["id"]
     if not isinstance(rid, str) or not RESUME_ID.fullmatch(rid): raise BridgeError("没继续：对话 ID 的格式不对")
-    if kind != "ch": return {"kind": kind, "id": rid, "args": ["--resume", rid] if kind == "claude" else ["resume", rid]}
+    if kind != "ch":
+        args = ["--resume", rid] if kind == "claude" else ["--conversation", rid] if kind == "agy" else ["resume", rid]
+        return {"kind": kind, "id": rid, "args": args}
     host = raw.get("host")
     if not isinstance(host, str) or not CH_HOST.fullmatch(host): raise BridgeError("没继续：ch 主机名不对")
     hosts = ch_hosts()
@@ -5463,6 +5809,8 @@ def resume_record(spec):
 
 
 RESUME_SKIP_ARGS = {"app-server", "exec", "e", "mcp-server", "review", "login", "logout", "mcp", "debug", "sandbox"}
+AGY_SKIP_ARGS = {"acp", "agent", "agents", "changelog", "help", "install", "mcp", "mic-serve", "models",
+                 "plugin", "plugins", "remote-control", "update", "-p", "--print", "--prompt"}
 
 
 def user_processes(limit=4000):
@@ -5482,8 +5830,9 @@ def user_processes(limit=4000):
 def resume_running(spec):
     """A process of this user that has this conversation open right now, else None: a Claude whose
     runtime task folder (FD link name, follows /clear and /resume) or, without one, whose argv
-    (--resume / --session-id) names it; a Codex TUI started with `resume <id>`; for ch an SSH attach
-    to that ch session. The Codex app-server keeps rollouts open after the TUI quits, so it is skipped."""
+    (--resume / --session-id) names it; an Antigravity CLI whose presence lock or --conversation
+    names it; a Codex TUI started with `resume <id>`; for ch an SSH attach to that ch session.
+    The Codex app-server keeps rollouts open after the TUI quits, so it is skipped."""
     for pid, argv in user_processes():
         if spec["kind"] == "ch":
             route = ch_ssh_route(argv)
@@ -5491,23 +5840,25 @@ def resume_running(spec):
             continue
         if not is_agent_process(argv, spec["kind"]): continue
         if spec["kind"] == "codex" and RESUME_SKIP_ARGS & set(argv[1:3]): continue
+        if spec["kind"] == "agy" and AGY_SKIP_ARGS & set(argv[1:4]): continue
         active = set()
-        if spec["kind"] == "claude":
+        if spec["kind"] in ("claude", "agy"):
             snapshot = process_snapshot(pid)
-            active = set(snapshot.get("active_threads", [])) if snapshot else set()
+            key = "active_threads" if spec["kind"] == "claude" else "agy_threads"
+            active = set(snapshot.get(key, [])) if snapshot else set()
         if spec["id"] in (active or explicit_session_ids(argv, spec["kind"])): return pid
     return None
 
 
 def active_agent_threads():
-    """Conversation ids of this user's running Claude/Codex processes (read-only)."""
+    """Conversation ids of this user's running Claude/Codex/Antigravity processes (read-only)."""
     threads = set()
     for pid, argv in user_processes():
         kind = next((k for k in TRANSCRIPT_PROVIDERS if is_agent_process(argv, k)), None)
         if not kind: continue
         snapshot = process_snapshot(pid)
         if not snapshot: continue
-        threads.update(snapshot.get("active_threads", []))
+        threads.update(snapshot.get("agy_threads" if kind == "agy" else "active_threads", []))
         threads.update(explicit_session_ids(argv, kind))
         if kind == "codex":
             threads.update(p.stem for p in snapshot.get("paths", []) if p.suffix == ".jsonl")
@@ -5515,8 +5866,8 @@ def active_agent_threads():
 
 
 def native_sessions():
-    """Plain Claude/Codex processes outside a Herdr pane, with the catalog record they are writing.
-    No environment and no transcript content: argv, cwd, open FD links and catalog metadata only."""
+    """Plain Claude/Codex/Antigravity processes outside a Herdr pane, with the catalog record they
+    are writing. No environment and no transcript content: argv, cwd, open FD links and catalog metadata only."""
     catalog = transcript_catalog()
     by_thread = {}
     for record in catalog:
@@ -5528,7 +5879,7 @@ def native_sessions():
         if not kind: continue
         snapshot = process_snapshot(pid)
         if not snapshot: continue
-        ids = set(snapshot.get("active_threads", [])) | explicit_session_ids(argv, kind)
+        ids = set(snapshot.get("agy_threads" if kind == "agy" else "active_threads", [])) | explicit_session_ids(argv, kind)
         if kind == "codex":
             ids |= {p.stem for p in snapshot.get("paths", []) if p.suffix == ".jsonl"}
         for thread in ids:
@@ -6044,6 +6395,13 @@ def custom_commands(agent):
         codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
         for name in command_files(codex_home / "prompts", ""):
             if ":" not in name: add("prompts:" + name, "prompt", "user")
+    elif provider == "agy":
+        for directory in project_dirs(agent.get("foreground_cwd") or agent.get("cwd")):
+            for sub in (".agents", ".agent"):
+                for name in skill_names(directory / sub / "skills"): add(name, "skill", "project")
+                for name in command_files(directory / sub / "workflows"): add(name, "command", "project")
+        for folder in (home / ".gemini/config/skills", home / ".gemini/antigravity-cli/skills"):
+            for name in skill_names(folder): add(name, "skill", "user")
     return {"provider": provider or "", "commands": found}
 
 
@@ -6058,7 +6416,7 @@ def custom_commands(agent):
 # tmux session keeps running (it can be resumed with `ch resume`); exiting the agent ends it.
 # opencode: `/exit` (aliases /quit, /q) in its command list, checked in the opencode 1.2.20 binary.
 # Kinds without a known command are not offered 结束 Agent, only closing the pane.
-EXIT_COMMANDS = {"claude": "/exit", "codex": "/quit", "opencode": "/exit"}
+EXIT_COMMANDS = {"claude": "/exit", "codex": "/quit", "agy": "/exit", "opencode": "/exit"}
 CLOSE_KEYS = {"v", "op", "session", "id", "target", "identity"}
 PANE_ID = re.compile(r"w[A-Za-z0-9]+:p[A-Za-z0-9]+")
 HIDDEN_ID = re.compile(r"[a-f0-9]{64}|remote:[a-f0-9]{24}:[a-f0-9]{64}")
@@ -6292,7 +6650,7 @@ TMUX_SKIP = ("herdr",)
 TMUX_NO_SERVER = re.compile(r"(?i)no server running|error connecting to|no such file or directory|server exited")
 # Foreground commands that cannot be an agent: no process walk for these panes.
 TMUX_SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "login", "tmux", "less", "man", "top", "htop", "vim", "nvim", "vi", "nano", "emacs"}
-TMUX_AGENTS = ("claude", "codex")
+TMUX_AGENTS = ("claude", "codex", "agy")
 TMUX_AGENT_SCREENS = 24        # agent panes whose screen is read for their state, per list
 # Working: Codex (and older Claude) print "esc to interrupt"; Claude Code 2.1.2xx shows only its
 # spinner line, a glyph and a gerund with an ellipsis ("✽ Ionizing…", "· Ionizing… (4s · ↓ 28 tokens)").
@@ -6524,9 +6882,15 @@ def tmux_agent_identity(pane, found):
 
 def tmux_screen_state(text, kind):
     """blocked (a menu waits, or Codex holds its own queued inputs), working (the footer offers to
-    interrupt, or a spinner) or idle, from the screen."""
+    interrupt/cancel, or a spinner) or idle, from the screen."""
     if parse_menu(text, kind): return "blocked"
     if kind == "codex" and codex_queued_inputs(screen_lines(text)): return "blocked"
+    if kind == "agy":
+        lines = screen_lines(text)
+        foot = agy_footer(lines)
+        if foot and any("esc to cancel" in x.lower() or "esc to interrupt" in x.lower() for x in foot): return "working"
+        if screen_activity(text): return "working"
+        return "idle"
     tail = [x for x in str(text or "").split("\n") if x.strip()][-12:]
     return "working" if any(TMUX_WORKING.search(x) for x in tail) else "idle"
 
@@ -6626,8 +6990,9 @@ def tmux_visible(pane):
 
 def tmux_probe(found):
     snap, kind = found["snap"], found["kind"]
+    active = set(snap.get("active_threads", [])) if kind == "claude" else set(snap.get("agy_threads", [])) if kind == "agy" else set()
     return {"ids": explicit_session_ids(snap["argv"], kind), "paths": set(snap.get("paths", [])),
-            "active": set(snap.get("active_threads", [])) if kind == "claude" else set(),
+            "active": active,
             "route": None, "cwd": snap.get("cwd", ""), "remote": False, "ok": True, "native": True}
 
 
@@ -6651,7 +7016,7 @@ def tmux_history(pane, found, catalog_cache):
     kind, probe = found["kind"], tmux_probe(found)
     agent = {"agent": kind, "pane_id": pane["pane_id"], "terminal_title": pane.get("_title", ""),
              "cwd": pane["cwd"], "foreground_cwd": probe["cwd"] or pane["cwd"]}
-    if kind == "claude" and len(probe["active"]) == 1:
+    if kind in ("claude", "agy") and len(probe["active"]) == 1:
         thread = next(iter(probe["active"]))
         entry = locate_thread(kind, thread, agent["foreground_cwd"])
         if entry: return dict(matched(entry, "native-process"), record=public_record(entry))

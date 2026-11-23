@@ -12,7 +12,7 @@
 const CLOSE={busy:false,hidden:null,hiddenFor:'',hiddenLoading:false};
 // Exit commands the bridge knows (bridge EXIT_COMMANDS); the bridge's own answer (closeInfo) wins.
 // Other kinds get no 「结束 Agent」, only closing the pane: typing a guessed command could do anything.
-const CLOSE_EXIT={claude:'/exit',codex:'/quit',opencode:'/exit'};
+const CLOSE_EXIT={claude:'/exit',codex:'/quit',agy:'/exit',opencode:'/exit'};
 
 // ─── Long press (agent rows, history rows) ─────────────────────────────────
 // Long press or the context-menu key opens the row's actions; the click that ends a long press is eaten.

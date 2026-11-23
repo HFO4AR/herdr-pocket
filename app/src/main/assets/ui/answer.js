@@ -11,7 +11,7 @@
 // thing that changes the agent, Esc, goes out only after a confirmation that says what Esc means
 // on that dialog (the bridge reads the screen's own hint: menu.esc).
 // Remote strings are text nodes only. Per-card state (qaStates) survives polling and re-renders.
-const QA_TOOL=/^(AskUserQuestion|request_user_input(_async)?)$/;
+const QA_TOOL=/^(AskUserQuestion|request_user_input(_async)?|ask_question)$/;
 function qaIsTool(m){return !!m&&m.kind==='tool'&&QA_TOOL.test(m.title||'');}
 function qaNorm(t){return String(t||'').replace(/\s+/g,'').toLowerCase().replace(/[….]+$/,'');}
 function qaLoose(a,b){a=qaNorm(a);b=qaNorm(b);if(!a||!b)return false;const n=Math.min(a.length,b.length,12);return a.slice(0,n)===b.slice(0,n);}
@@ -19,7 +19,7 @@ function qaLoose(a,b){a=qaNorm(a);b=qaNorm(b);if(!a||!b)return false;const n=Mat
 function qaParse(m){
  let v;try{v=JSON.parse(m.text);}catch(_){return null;}
  const list=Array.isArray(v?.questions)?v.questions:[];
- const questions=list.filter(q=>q&&typeof q==='object').map(q=>({header:String(q.header||''),question:String(q.question||q.title||''),id:String(q.id||''),multi:!!q.multiSelect,
+ const questions=list.filter(q=>q&&typeof q==='object').map(q=>({header:String(q.header||''),question:String(q.question||q.title||''),id:String(q.id||''),multi:!!(q.multiSelect||q.is_multi_select),
   options:(Array.isArray(q.options)?q.options:[]).map(o=>typeof o==='string'?{label:o,description:''}:{label:String(o?.label||''),description:String(o?.description||'')}).filter(o=>o.label)}))
   .filter(q=>q.question||q.options.length);
  return questions.length?{async:m.title==='request_user_input_async',call_id:m.call_id||'',questions}:null;}
@@ -210,7 +210,7 @@ function qaMenuModel(menu,a){
  // Claude's list scrolls: options outside the visible window come from the transcript (same numbering,
  // the text row right after them). The bridge checks each label once the cursor reaches it.
  let textRow=input?input.n:null;
- if(q&&agentProvider(a)==='claude'&&menu.kind==='question'){q.options.forEach((t,i)=>{if(!menu.options.some(o=>o.n===i+1))options.push({n:i+1,label:t.label,description:t.description,screen:t.label});});
+ if(q&&['claude','agy'].includes(agentProvider(a))&&menu.kind==='question'){q.options.forEach((t,i)=>{if(!menu.options.some(o=>o.n===i+1))options.push({n:i+1,label:t.label,description:t.description,screen:t.label});});
   options.sort((x,y)=>x.n-y.n);if(textRow===null&&!menu.options.some(o=>o.n===q.options.length+1&&!o.input))textRow=q.options.length+1;}
  // A picker: what the agent put up itself (Codex's rate-limit switch) or a /model the person opened;
  // the screen cannot tell them apart. One the phone's own command card opened says which command.

@@ -16,7 +16,7 @@ const PK_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PK_HOST=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const PK_TITLE_CH=/\bch --host ([A-Za-z0-9][A-Za-z0-9_.-]{0,62}) resume ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/;
 const PK_SHOW=3*864e5,PK_KEEP=7*864e5,PK_MAX=40;
-const PK_KINDS={claude:'Claude',codex:'Codex',ch:'Claude · ch'};
+const PK_KINDS={claude:'Claude',codex:'Codex',agy:'Antigravity',ch:'Claude · ch'};
 
 // ─── Which conversation ─────────────────────────────────────────────────────
 // conv: {key, kind, id, host?, cwd, title, record?}. Only Claude / Codex root conversations and
@@ -151,7 +151,7 @@ function pkFacts(box,conv){
  const list=el('div','new-facts');const row=(k,v,cls)=>{const n=el('div','new-fact');n.append(el('span','new-fact-key',k),el('span','new-fact-value'+(cls?' '+cls:''),v));list.append(n);};
  row('对话',conv.title||pkLabel(conv));row('Agent',pkLabel(conv)+(conv.kind==='ch'?' · 主机 '+conv.host:''));
  row('目录',conv.cwd?shortPath(conv.cwd):'家目录','mono');row('开在',pkWhereText(conv));
- row('命令',conv.kind==='claude'?'claude --resume '+conv.id.slice(0,8)+'…':conv.kind==='codex'?'codex resume '+conv.id.slice(0,8)+'…':'ch --host '+conv.host+' resume '+conv.id.slice(0,8)+'…','mono');
+ row('命令',conv.kind==='claude'?'claude --resume '+conv.id.slice(0,8)+'…':conv.kind==='codex'?'codex resume '+conv.id.slice(0,8)+'…':conv.kind==='agy'?'agy --conversation '+conv.id.slice(0,8)+'…':'ch --host '+conv.host+' resume '+conv.id.slice(0,8)+'…','mono');
  box.append(list);}
 // Already open somewhere: offer that one instead of a second copy.
 function pkOpenSheet(conv,a){

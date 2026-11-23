@@ -102,17 +102,45 @@ class ImageTests(unittest.TestCase):
             bridge.handle(self.prompt(images=[{"name": self.day + "/" + "a" * 64 + ".png", "sha256": "a" * 64}]), self.state)
 
     def test_ch_route_shares_the_picture_and_sends_the_address(self):
-        self.probe = {"ok": True, "route": {"ssh": ["host"], "workspace": "~/.local/share/ch/workspaces/x", "key": "k"}, "remote": True}
+        session = "12345678-1234-4234-8234-123456789012"
+        self.probe = {"ok": True, "route": {"ssh": ["host"], "workspace": "~/.local/share/ch/workspaces/x", "key": "k"},
+                      "remote": True, "ch_resume": {"host": "worker", "session": session}}
         address = "ch-file://" + self.sha + ".png"
         with patch.object(bridge.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, address + "\n", "")) as run:
             bridge.handle(self.prompt(), self.state)
-        self.assertEqual(run.call_args.args[0][1:], ["share-image", str(self.folder / (self.sha + ".png"))])
+        # The account must match the session's, or its fetch bridge cannot see the attachment.
+        self.assertEqual(run.call_args.args[0][1:], ["--host", "worker", "share-image", str(self.folder / (self.sha + ".png"))])
         # A note after the address: a pasted line ending in "….png" makes Claude read the clipboard ("Pasting…").
         self.assertEqual(self.sent()[0][-1], "看看这个报错\n\n[图片 · ch-local fetch] " + address + " " + bridge.CH_IMAGE_NOTE)
         self.assertFalse(any(re.search(r"\.(png|jpe?g|gif|webp)\s*$", line) for line in self.sent()[0][-1].split("\n")))
 
+    def test_ch_route_falls_back_to_the_host_list_target(self):
+        self.probe = {"ok": True, "remote": True,
+                      "route": {"ssh": ["-T", "-p", "22", "worker@192.0.2.10"], "workspace": "w", "key": "k"}}
+        address = "ch-file://" + self.sha + ".png"
+        hosts = [{"name": "another", "target": "other@192.0.2.10", "default": True},
+                 {"name": "worker", "target": "worker@192.0.2.10", "default": False}]
+        with patch.object(bridge, "ch_host_list", return_value=hosts):
+            with patch.object(bridge.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, address + "\n", "")) as run:
+                bridge.handle(self.prompt(), self.state)
+        self.assertEqual(run.call_args.args[0][1:3], ["--host", "worker"])
+
+    def test_ch_route_with_an_unknown_account_is_not_sent(self):
+        self.probe = {"ok": True, "remote": True,
+                      "route": {"ssh": ["-T", "-p", "22", "nobody@192.0.2.10"], "workspace": "w", "key": "k"}}
+        hosts = [{"name": "worker", "target": "worker@192.0.2.10", "default": True}]
+        with patch.object(bridge, "ch_host_list", return_value=hosts):
+            with patch.object(bridge.subprocess, "run") as run:
+                with self.assertRaisesRegex(bridge.BridgeError, "^没发出去：认不出这个 ch 会话属于哪个账户"):
+                    bridge.handle(self.prompt(), self.state)
+        run.assert_not_called()
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.receipts(), [])
+
     def test_failed_share_or_plain_ssh_pane_is_not_sent(self):
-        self.probe = {"ok": True, "route": {"ssh": ["host"], "workspace": "w", "key": "k"}, "remote": True}
+        session = "12345678-1234-4234-8234-123456789012"
+        self.probe = {"ok": True, "route": {"ssh": ["host"], "workspace": "w", "key": "k"}, "remote": True,
+                      "ch_resume": {"host": "worker", "session": session}}
         for output in ("", "ch-file://" + "0" * 64 + ".png"):
             with patch.object(bridge.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")):
                 with self.assertRaisesRegex(bridge.BridgeError, "^没发出去：图片没能交给 ch"):

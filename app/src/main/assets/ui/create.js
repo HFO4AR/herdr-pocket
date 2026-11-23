@@ -5,7 +5,7 @@
 // message goes out through the normal prompt path, only once the new agent is ready.
 const NEW={info:null,infoSession:'',busy:false,watch:0,form:null,recent:null,recentFor:'',homes:new Map()};
 function newHome(home){if(typeof home==='string'&&home.startsWith('/')&&S.device&&!S.demo)NEW.homes.set(S.device.id,home.replace(/\/+$/,'')||'/');}
-const NEW_KINDS={codex:['Codex','codex','本机运行'],claude:['Claude','claude','本机运行'],ch:['Claude · ch','claude','用 ch new 开']};
+const NEW_KINDS={codex:['Codex','codex','本机运行'],claude:['Claude','claude','本机运行'],agy:['Antigravity','agy','本机运行'],ch:['Claude · ch','claude','用 ch new 开']};
 // Other agents Herdr can start (bridge createInfo `more`: only kinds whose command is installed).
 // [label, avatar kind, detail]: they run like any agent; their replies are read from the terminal.
 function newKind(k){return NEW_KINDS[k]||[providerName(k),k,'看终端回复'];}
@@ -40,7 +40,7 @@ async function openCreate(){
 
 function createForm(body,info){
  body.replaceChildren();
- const kinds=info.kinds.filter(k=>k.found||k.kind!=='ch').map(k=>k.kind).concat((info.more||[]).filter(k=>k&&k.found&&kindSafe(k.kind)&&!NEW_KINDS[k.kind]).map(k=>k.kind));
+ const kinds=info.kinds.filter(k=>k.found||!['ch','agy'].includes(k.kind)).map(k=>k.kind).concat((info.more||[]).filter(k=>k&&k.found&&kindSafe(k.kind)&&!NEW_KINDS[k.kind]).map(k=>k.kind));
  const found=k=>info.kinds.concat(info.more||[]).find(x=>x.kind===k)?.found;
  const last=NEW.lastKind||newPref('kind'),recent=(NEW.recentFor===(S.device?.id||'')&&NEW.recent)||[];
  const hosts=(info.ch_hosts||[]).filter(h=>h&&typeof h.name==='string'),lastHost=newPref('chHost');

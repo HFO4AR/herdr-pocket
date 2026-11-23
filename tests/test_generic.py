@@ -208,7 +208,7 @@ class GenericCreateTests(unittest.TestCase):
 
     def test_installed_kinds_are_offered_separately(self):
         info = bridge.handle({"v": 1, "op": "createInfo", "session": "default"})
-        self.assertEqual([k["kind"] for k in info["kinds"]], ["codex", "claude", "ch"])
+        self.assertEqual([k["kind"] for k in info["kinds"]], ["codex", "claude", "agy", "ch"])
         self.assertEqual(info["more"], [{"kind": "opencode", "found": True}, {"kind": "kimi", "found": True}])
 
     def test_opencode_starts_with_its_herdr_kind(self):

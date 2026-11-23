@@ -18,9 +18,10 @@ const MODE_GOAL={active:['目标进行中','m-goal'],paused:['目标已暂停','
 // Compact list tags: only modes worth noticing at a glance (the usual mode stays quiet).
 const MODE_TAG={plan:'计划',acceptEdits:'自动编辑',auto:'自动'};
 const MODE_CYCLE={claude:'手动确认 → 自动接受编辑 → 计划模式 → 跳过权限确认（用它启动时才有）→ 自动模式（可用时才有）→ 回到手动确认',
- codex:'默认模式 ↔ 计划模式。审批权限（/approvals）不受 Shift+Tab 影响。'};
+ codex:'默认模式 ↔ 计划模式。审批权限（/approvals）不受 Shift+Tab 影响。',
+ agy:'手动确认 → 自动接受编辑 → 自动模式 → 计划模式 → 回到手动确认'};
 function modeIcons(){if(paths.shiftTab)return;Object.assign(paths,{shiftTab:'M7 3L2 9h3v7h4V9h3zM14 12h7M18 8.5l3.5 3.5-3.5 3.5M22 7v10'});}
-function modeAgent(a){return !!a&&['claude','codex'].includes(a.agent);}
+function modeAgent(a){return !!a&&['claude','codex','agy'].includes(a.agent);}
 // Other agents have no mode bar; Shift+Tab is offered as a plain key only while their own footer
 // names it (bridge screen_modes {generic, cycle}), as of the latest screen read.
 function modeShiftTab(a){if(!a||modeAgent(a)||S.chat?.stale)return false;const m=MD.screen.get(agentKey(a))?.modes;return !!(m&&m.generic&&m.cycle);}
@@ -36,9 +37,9 @@ function modeScreen(r){
 // One view of an agent's modes: the screen when it says something, else the transcript (local only).
 function modeOf(a){
  if(!modeAgent(a))return null;const k=agentKey(a);
- if(S.demo){if(!MD.demo.has(k))MD.demo.set(k,a.agent==='claude'?{agent:'claude',permission:'acceptEdits',goal:{state:'active',elapsed:'12m'}}:{agent:'codex',collaboration:'default',goal:null});return {...MD.demo.get(k),from:'screen'};}
+ if(S.demo){if(!MD.demo.has(k))MD.demo.set(k,a.agent==='claude'?{agent:'claude',permission:'acceptEdits',goal:{state:'active',elapsed:'12m'}}:a.agent==='agy'?{agent:'agy',permission:'auto',goal:null}:{agent:'codex',collaboration:'default',goal:null});return {...MD.demo.get(k),from:'screen'};}
  const s=MD.screen.get(k)?.modes,g=typeof glanceOf==='function'?glanceOf(a):null,t=g?.modes||null;
- const main=a.agent==='claude'?'permission':'collaboration';const out={agent:a.agent,from:'',goal:null};
+ const main=a.agent==='codex'?'collaboration':'permission';const out={agent:a.agent,from:'',goal:null};
  if(s&&s[main]){out[main]=s[main];out.from='screen';}
  else if(t&&t[main]){out[main]=t[main];out.from='transcript';}
  // A goal shows only when the footer shows it; the transcript adds the objective (Codex) when its state agrees.
@@ -49,7 +50,7 @@ function modeOf(a){
 // Chips for one agent: [text, tone, title].
 function modeChips(m){
  if(!m)return [];const chips=[];
- const main=m.agent==='claude'?MODE_PERM[m.permission]:MODE_COLLAB[m.collaboration];
+ const main=m.agent==='codex'?MODE_COLLAB[m.collaboration]:MODE_PERM[m.permission];
  if(main)chips.push([main[0],main[1],m.from==='transcript'?'上一轮记录里的模式，屏幕上暂时没看到':'']);
  else if(m.agent==='codex'&&m.collaboration)chips.push([m.collaboration+' 模式','','']);
  if(m.agent==='codex'){
@@ -97,7 +98,7 @@ async function modeCycle(){
  const k=agentKey(a),epoch=S.epoch,before=JSON.stringify(modeChips(modeOf(a)));MD.busy=k;modePaint();
  if(typeof haptic==='function')haptic('tick');
  try{
-  if(S.demo){const d=MD.demo.get(k)||{};const order=a.agent==='claude'?['default','acceptEdits','plan','auto']:['default','plan'],f=a.agent==='claude'?'permission':'collaboration';
+  if(S.demo){const d=MD.demo.get(k)||{};const order=a.agent==='claude'?['default','acceptEdits','plan','auto']:a.agent==='agy'?['default','acceptEdits','auto','plan']:['default','plan'],f=a.agent==='codex'?'collaboration':'permission';
    d[f]=order[(order.indexOf(d[f])+1)%order.length];MD.demo.set(k,d);toast('演示：没有真的发送按键');return;}
   await remote('key',{session:S.session,target:a.pane_id,identity:a.identity,key:'shift+tab',id:uuid()});
   for(const wait of [350,700,1400]){
@@ -113,11 +114,11 @@ function modeSheet(){
  const a=S.chat?.agent;if(!modeAgent(a))return;const m=modeOf(a);const box=sheet('Agent 模式');box.classList.add('mode-sheet');
  const rows=el('div','mode-rows');
  const row=(label,value,tone,note)=>{const r=el('div','mode-row');r.append(el('span','mode-row-label',label));const v=el('span','mode-row-value');v.append(modeChip(value,tone));if(note)v.append(el('small','',note));r.append(v);rows.append(r);};
- const main=a.agent==='claude'?MODE_PERM[m?.permission]:MODE_COLLAB[m?.collaboration];
- row(a.agent==='claude'?'权限模式':'协作模式',main?main[0]:'没看到',main?main[1]:'m-quiet',m?.from==='transcript'?'上一轮记录里的；屏幕上暂时没看到':!m?.seen?'屏幕上暂时没看到它的状态栏':'');
+ const main=a.agent==='codex'?MODE_COLLAB[m?.collaboration]:MODE_PERM[m?.permission];
+ row(a.agent==='codex'?'协作模式':a.agent==='agy'?'执行模式':'权限模式',main?main[0]:'没看到',main?main[1]:'m-quiet',m?.from==='transcript'?'上一轮记录里的；屏幕上暂时没看到':!m?.seen?'屏幕上暂时没看到它的状态栏':'');
  if(a.agent==='codex'&&m?.approval){const full=m.sandbox==='danger-full-access'&&m.approval==='never';row('审批权限',full?'完全访问':m.sandbox==='read-only'?'只读':'按需审批',full?'m-danger':'','上一轮记录里的；用 /approvals 修改');}
  if(m?.goal){const g=MODE_GOAL[m.goal.state]||[m.goal.state,''];row('目标',g[0]+(m.goal.elapsed?' · '+m.goal.elapsed:''),g[1],m.goal.objective||'');}
- else row('目标','没有','m-quiet','');
+ else if(a.agent!=='agy')row('目标','没有','m-quiet','');
  box.append(rows);
  box.append(el('p','fine mode-cycle','Shift+Tab 的切换顺序：'+MODE_CYCLE[a.agent]));
  const why=modeBlockedWhy(a);const actions=el('div','sheet-actions');
@@ -127,7 +128,7 @@ function modeSheet(){
 // A compact tag on the 会话 list row: only plan / auto-accept / auto and an active goal.
 function modeRowTags(meta,a){
  if(!modeAgent(a))return;const m=modeOf(a);if(!m)return;
- const t=MODE_TAG[a.agent==='claude'?m.permission:m.collaboration];if(t)meta.append(el('span','tag mode-tag'+(t==='计划'?' m-plan':''),t));
+ const t=MODE_TAG[a.agent==='codex'?m.collaboration:m.permission];if(t)meta.append(el('span','tag mode-tag'+(t==='计划'?' m-plan':''),t));
  if(m.goal&&['active','paused','blocked'].includes(m.goal.state))meta.append(el('span','tag mode-tag m-goal',m.goal.state==='active'?'目标':'目标暂停'));}
 
 // An open, idle chat reads the screen now and then so the chips stay true (busy chats are read anyway).

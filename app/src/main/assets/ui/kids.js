@@ -36,7 +36,7 @@ function kidsGlance(a,item){
 function kidsRemoteItem(a){
  const ref=a.history_ref,rec=ref?.record;if(S.demo||!ref||ref.status!=='matched')return null;
  const remote=rec?.remote||ref.remote,record_id=rec?.id||ref.record_id,thread=rec?.thread||ref.thread,provider=agentProvider(a);
- if(!remote||!record_id||!thread||!['claude','codex'].includes(provider))return null;
+ if(!remote||!record_id||!thread||!hasTranscript(provider))return null;
  const k=kidsKey(a),busy=kidsRunning(a)||bgRunning(a)||['working','blocked'].includes(a.agent_status),last=K.ask.get(k)||0;
  if(Date.now()-last<(busy?10000:30000))return null;K.ask.set(k,Date.now());
  const item=kidsGlance(a,{key:k,provider,thread,record_id,remote});
@@ -59,7 +59,7 @@ function kidsWanted(a){return kidsRunning(a)>0||bgRunning(a)>0;}
 // What the background watcher (WatchService) asks before it says 做完了: the same glance item,
 // without the preview stamp. Only for agents whose record is known.
 function kidsWatchItem(a){
- const ref=a.history_ref,rec=ref?.record,provider=agentProvider(a);if(!ref||ref.status!=='matched'||!['claude','codex'].includes(provider))return null;
+ const ref=a.history_ref,rec=ref?.record,provider=agentProvider(a);if(!ref||ref.status!=='matched'||!hasTranscript(provider))return null;
  const record_id=rec?.id||ref.record_id,thread=rec?.thread||ref.thread,remote=rec?.remote||ref.remote;if(!record_id||!thread)return null;
  return remote?{provider,thread,record_id,remote,kids:true}:{provider,thread,record_id,cwd:rec?.cwd||a.foreground_cwd||a.cwd||'',kids:true};}
 

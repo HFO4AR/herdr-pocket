@@ -181,6 +181,46 @@ class ChConsoleTests(unittest.TestCase):
             self.assertEqual(self.fake.requests[-1]["command"], expected)
             self.assertEqual(self.fake.requests[-1]["id"], "test-id")
 
+    def test_standing_asks_keep_the_mode_they_pick(self):
+        self.assertEqual(bridge.ch_standing({"full": True, "reason": "要装驱动"}),
+                         {"reason": "要装驱动", "full": True})
+        self.assertEqual(bridge.ch_standing({"workspace": True}), {"workspace": True})
+        self.assertIsNone(bridge.ch_standing({"full": "yes"}))
+        self.assertIsNone(bridge.ch_standing({"workspace": 1}))
+
+    def test_session_modes_are_read_from_the_rule_file(self):
+        now = int(__import__("time").time())
+        soon = now * 1000 + 600_000
+        data = {"rules": [], "modes": [
+            {"id": APPROVAL, "kind": "full", "approved_at": now, "expires_at": None,
+             "target": {"session": OTHER, "project": str(self.home / "project"), "account": "local"}},
+            {"id": OTHER, "kind": "workspace", "approved_at": now, "expires_at": soon, "target": {}},
+            {"id": "33333333-3333-4333-8333-333333333333", "kind": "full",
+             "approved_at": now, "expires_at": now * 1000 - 1, "target": {}},
+            {"id": "x", "kind": "full", "approved_at": now, "target": {}},
+            {"id": "44444444-4444-4444-8444-444444444444", "kind": "sudo", "approved_at": now, "target": {}}]}
+        (self.control / "standing.json").write_text(json.dumps(data))
+        modes = bridge.ch_modes(self.control)
+        self.assertEqual([(m["id"], m["kind"], m["name"]) for m in modes],
+                         [(APPROVAL, "full", "完全访问"), (OTHER, "workspace", "工作区 git")])
+        self.assertEqual(modes[0]["project"], str(self.home / "project"))
+        self.assertEqual(modes[0]["project_name"], "project")
+        self.assertIsNone(modes[0]["expires_at_ms"])
+        self.assertEqual(modes[1]["expires_at_ms"], soon)
+        self.assertEqual(bridge.ch_approvals()["modes"], modes)
+
+    def test_list_adds_the_modes_the_service_omits(self):
+        self.serve()
+        mode = {"id": APPROVAL, "kind": "full", "approved_at": int(__import__("time").time()),
+                "expires_at": None, "target": {"session": OTHER}}
+        (self.control / "standing.json").write_text(json.dumps({"rules": [], "modes": [mode]}))
+        reply = bridge.ch_console_request({"action": "list", "request_id": "test-id"})
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["result"]["standing"], {"rules": [], "error": None, "modes": [{
+            "id": APPROVAL, "kind": "full", "name": "完全访问", "session": OTHER,
+            "project": None, "project_name": None, "account": None,
+            "expires_at_ms": None, "approved_at": mode["approved_at"]}]})
+
     def test_bad_actions_and_ids_are_refused_before_the_socket(self):
         for request in ({"action": "nope"},
                         {"action": "decide", "approval_id": "x", "decision": "allow"},

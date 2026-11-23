@@ -12,7 +12,7 @@
  --on-primary:#fff;--on-primary-dim:#ffffff55;--primary-active:#333331;--on-accent:#fff;--on-danger:#fff;--on-success:#fff;
  --focus:#8c2c00;--focus-halo:#f57b4a40;--code-bg:#0000000a;--code-line:#0000000d;--edge-shadow:#0000001c;
  --code-block:#fafaf8;--diff-add:#0b6b52;--diff-add-bg:#10816514;--diff-del:#a61d1d;--diff-del-bg:#c923230f;--queued-line:#deb29d;--warn-line:#f0d2a8;
- --hairline:#0000000f;--shimmer:#ecebe6;--danger-line:#f3c9c6;--codex-bg:#ececea;--codex-ink:#2a2a2a;--alert-row:#fffafa;--sk-a:#efeee9;--sk-b:#f8f7f3;
+ --hairline:#0000000f;--shimmer:#ecebe6;--danger-line:#f3c9c6;--codex-bg:#ececea;--codex-ink:#2a2a2a;--agy-bg:#e8effd;--agy-ink:#2654b8;--alert-row:#fffafa;--sk-a:#efeee9;--sk-b:#f8f7f3;
  --terminal-line:#00000012;--terminal-muted:#a19e96;--term-rule:#ffffff12;--term-accent:#f39a72;--term-live:#4cc29b;--term-selection:#f57b4a5c;--term-scrollbar:#ffffff2e;
  --term-ansi:#3a3936 #f0716d #8cc98a #e8b45f #7aa6e0 #cf94d8 #6cc3bd #d4d1ca #7a776f #ff8f88 #a8dca5 #f5cd82 #9cc0f0 #e2b0ea #8ed8d2 #f4f3ef;
  --press:#0000000a;--spinner-track:#d7d1c8;--spinner-head:#a74925;--toast-bg:#1d1d1f;--toast-ink:#fff;--seg-on:#fff;--backdrop:#0000004d;--knob:#fff;
@@ -30,7 +30,7 @@
  --on-primary:#151514;--on-primary-dim:#15151455;--primary-active:#c4c2bc;--on-accent:#1a110c;--on-danger:#1a0e0d;--on-success:#0b1f17;
  --focus:#f39a72;--focus-halo:#f39a7240;--code-bg:#ffffff12;--code-line:#ffffff14;--edge-shadow:#00000080;
  --code-block:#1b1a19;--diff-add:#6fd3ae;--diff-add-bg:#4cc29b1f;--diff-del:#f3908c;--diff-del-bg:#f0716d1f;--queued-line:#7a4c35;--warn-line:#6a4e26;
- --hairline:#ffffff14;--shimmer:#34322f;--danger-line:#6a3331;--codex-bg:#2e2d2a;--codex-ink:#ecebe7;--alert-row:#251a19;--sk-a:#2b2a27;--sk-b:#3a3834;
+ --hairline:#ffffff14;--shimmer:#34322f;--danger-line:#6a3331;--codex-bg:#2e2d2a;--codex-ink:#ecebe7;--agy-bg:#1f2a42;--agy-ink:#8fb3ff;--alert-row:#251a19;--sk-a:#2b2a27;--sk-b:#3a3834;
  --terminal-line:#ffffff17;--terminal-muted:#8e8b84;--term-rule:#ffffff12;--term-accent:#f39a72;--term-live:#4cc29b;--term-selection:#f57b4a5c;--term-scrollbar:#ffffff2e;
  --term-ansi:#3a3936 #f0716d #8cc98a #e8b45f #7aa6e0 #cf94d8 #6cc3bd #d4d1ca #7a776f #ff8f88 #a8dca5 #f5cd82 #9cc0f0 #e2b0ea #8ed8d2 #f4f3ef;
  --press:#ffffff12;--spinner-track:#45423d;--spinner-head:#f39a72;--toast-bg:#3a3936;--toast-ink:#f4f3ef;--seg-on:#45433f;--backdrop:#000000a3;--knob:#f4f3ef;
@@ -119,6 +119,7 @@ small,.muted{color:var(--muted);font-size:var(--fs-xs);line-height:1.5}
 .avatar{position:relative;width:40px;height:40px;border-radius:12px;background:var(--sunken);color:var(--ink-2);display:grid;place-items:center;font-size:14px;font-weight:700;flex-shrink:0;letter-spacing:-.3px}
 .avatar.claude{background:var(--soft);color:var(--accent)}
 .avatar.codex{background:var(--codex-bg);color:var(--codex-ink)}
+.avatar.agy{background:var(--agy-bg);color:var(--agy-ink)}
 /* Any other agent kind Herdr detects: initials on a quiet outlined tile (app.js AGENT_KINDS). */
 .avatar.kind-other{background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink-2);font-size:13px}
 .avatar svg{width:20px;height:20px}

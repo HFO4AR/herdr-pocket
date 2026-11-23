@@ -118,8 +118,8 @@ function followKind(c){
  const w=c.switched;if(w.fresh===null&&S.messages.length&&c.record){
   const first=toDate(S.messages[0].timestamp),before=Number(w.prev?.record?.modified||0)*1000;
   w.fresh=!S.more&&(!first||!before||first.getTime()>=before-5000);}
- const fresh=w.fresh!==false,claude=w.provider==='claude';
- return fresh?['新会话',claude?'/clear 之后':'/new 之后']:['换到另一段对话','/resume 之后'];}
+ const fresh=w.fresh!==false,codex=w.provider==='codex';
+ return fresh?['新会话',codex?'/new 之后':'/clear 之后']:['换到另一段对话','/resume 之后'];}
 function followMarker(list){
  const c=S.chat,w=c?.switched;if(!w||!c.agent||S.chatMode==='terminal')return;
  const [label,hint]=followKind(c);

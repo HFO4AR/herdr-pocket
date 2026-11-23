@@ -23,12 +23,14 @@ await page.addInitScript(()=>{
   approvals:[
    item('11111111-1111-4111-8111-111111111111'),
    item('22222222-2222-4222-8222-222222222222',{asks:'端口审批',ports:[5555]}),
-   item('33333333-3333-4333-8333-333333333333',{asks:'常开规则',standing:{ports:[4444],reason:'调试'}})],
+   item('33333333-3333-4333-8333-333333333333',{asks:'常开规则',standing:{ports:[4444],reason:'调试'}}),
+   item('44444444-4444-4444-8444-444444444444',{asks:'完全访问',standing:{full:true,reason:'驱动要 sudo'}})],
   state:()=>({now,now_ms:Date.now(),paused:fx.paused?'paused':'running',
    pending:fx.approvals,pending_total:fx.approvals.length,pending_truncated:false,
    ports:{held_by_us:true,held_elsewhere:false,state:'open',sessions:[{id:'entry-1111-4111-8111-111111111111',session:SID,project:'/home/u/project',account:'local',
      ports:[{id:'port-1111-4111-8111-111111111111',port:3333,expires_at_ms:Date.now()+600000,origin:'console'}]}]},
-   standing:{rules:[rule()],error:null},
+   standing:{rules:[rule()],error:null,modes:[{id:'55555555-5555-4555-8555-555555555555',kind:'full',name:'完全访问',
+     session:SID,project:'/home/u/project',project_name:'project',account:'local',expires_at_ms:null,approved_at:now}]},
    guardian:fx.guardian||{active:false},
    bridges:[{key:'b'.repeat(64),account:'local',project:'/home/u/project',state:fx.bridgeState,running:fx.bridgeState!=='closed',fetch_only:false}],
    candidates:[{key:'a'.repeat(32),session:SID,project:'/home/u/project',account:'local'}]}),
@@ -91,7 +93,7 @@ await page.locator('.ch-banner').getByRole('button',{name:'查看',exact:true}).
 await page.getByRole('heading',{name:'ch 控制台',exact:true}).waitFor();
 
 // Approvals: full text, 700 ms, approve.
-assert.equal(await page.locator('.ch-row').count(),3);
+assert.equal(await page.locator('.ch-row').count(),4);
 await page.locator('.ch-row').first().click();
 assert.ok((await page.locator('.ch-text').innerText()).includes('cat /etc/hosts'));
 const approve=page.locator('.ch-detail .primary').first();
@@ -103,7 +105,7 @@ await page.waitForTimeout(80);
 let decided=await calls('chConsole');
 assert.ok(decided.some(c=>c.action==='decide'&&c.decision==='allow'&&c.approval_id==='11111111-1111-4111-8111-111111111111'),'approve sends decide allow');
 await page.waitForTimeout(80);
-assert.equal(await page.locator('.ch-row').count(),2,'the approved row is gone');
+assert.equal(await page.locator('.ch-row').count(),3,'the approved row is gone');
 
 // A port request offers both y and a; a standing request takes a second step.
 await page.locator('.ch-row').first().click();
@@ -125,6 +127,19 @@ await page.waitForTimeout(80);
 decided=await calls('chConsole');
 assert.ok(decided.some(c=>c.action==='decide_standing'&&c.approval_id==='33333333-3333-4333-8333-333333333333'),'standing sends decide_standing');
 
+// Full access is a mode with its own warning and cannot be closed from the phone.
+await page.locator('.ch-row').first().click();
+await page.waitForTimeout(780);
+await page.getByRole('button',{name:'批准完全访问',exact:true}).click();
+await page.locator('.sheet').getByText('完全访问会撤掉这个会话的沙箱',{exact:false}).waitFor();
+const fullConfirm=page.locator('.sheet').getByRole('button',{name:'确认开启完全访问',exact:true});
+assert.equal(await fullConfirm.isEnabled(),false,'the full-access warning also waits');
+await page.waitForTimeout(780);
+await fullConfirm.click();
+await page.waitForTimeout(80);
+decided=await calls('chConsole');
+assert.ok(decided.some(c=>c.action==='decide_standing'&&c.approval_id==='44444444-4444-4444-8444-444444444444'),'full access sends decide_standing');
+
 // Ports page: close one, close all, open.
 await page.getByRole('tab',{name:'端口与 SSH',exact:true}).click();
 await page.locator('.ch-port').first().waitFor();
@@ -145,7 +160,10 @@ await page.locator('.sheet .sheet-actions').getByRole('button',{name:'开放',ex
 await page.waitForTimeout(80);
 ports=await calls('chConsole');
 assert.ok(ports.some(c=>c.action==='ports_open'&&c.ports.join(',')==='3333,5432'));
-assert.ok((await page.locator('.ch-rule-row').innerText()).includes('4444'),'persistent rules are listed');
+const ruleText=await page.locator('.ch-rule-row').allInnerTexts();
+assert.ok(ruleText.some(t=>t.includes('4444')),'persistent rules are listed');
+assert.ok(ruleText.some(t=>t.includes('完全访问')),'session modes are listed read-only');
+assert.ok((await page.locator('.ch-main').innerText()).includes('只能在电脑上的 ch control 关闭'),'modes say where they can be closed');
 
 // Bridge page: pause, resume, close, reopen.
 await page.getByRole('tab',{name:'桥',exact:true}).click();
@@ -185,11 +203,16 @@ await page.evaluate(()=>{fx.guardian=null;});
 await page.evaluate(()=>{fx.consoleError='电脑上的 ch 还没有手机控制台';fx.readOnly={available:true,paused:'running',
  approvals:[{id:'11111111-1111-4111-8111-111111111111',session:'33333333-3333-4333-8333-333333333333',expires_at:Math.floor(Date.now()/1000)+90,queued_ms:1,
   account:'local',project:'/home/u/project',project_name:'project',asks:'只读请求',text:'命令： ls',ports:[],standing:null,
-  bridge_state:'open',approvable:true,approve_reason:null}],count:1,truncated:false,server:false};});
+  bridge_state:'open',approvable:true,approve_reason:null}],count:1,truncated:false,
+  modes:[{id:'77777777-7777-4777-8777-777777777777',kind:'workspace',name:'工作区 git',session:'33333333-3333-4333-8333-333333333333',
+   project:'/home/u/project',project_name:'project',account:'local',expires_at_ms:null,approved_at:Math.floor(Date.now()/1000)}],
+  server:false};});
 await page.evaluate(()=>chConsoleOpen('approvals'));
 await page.locator('.ch-readonly').waitFor();
 await page.locator('.ch-row').first().click();
 assert.equal(await page.locator('.ch-detail .primary').count(),0,'old ch cannot approve');
+await page.getByRole('tab',{name:'端口与 SSH',exact:true}).click();
+assert.ok((await page.locator('.ch-rule-row').innerText()).includes('工作区 git'),'read-only modes are shown');
 await page.evaluate(()=>{fx.consoleError=null;fx.readOnly=null;});
 
 // 320 px, dark, tablet, and back.

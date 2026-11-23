@@ -5,7 +5,7 @@
 // call after it is the reply. A turn that is still running has no reply yet: its latest progress
 // note is shown live instead. Pages may start mid-turn; turns are rebuilt from S.messages on
 // every render, so loading earlier pages merges naturally.
-const TOOL_KINDS=[[/^(bash|shell|exec_command|exec|local_shell|run|write_stdin|BashOutput)$/i,'运行','terminal'],[/^(read|view|cat|notebookread)$/i,'读取','file'],[/^(edit|multiedit|write|apply_patch|notebookedit|str_replace)/i,'编辑','pen'],[/^(grep|glob|search|find|ls|rg)$/i,'搜索','search'],[/^(webfetch|websearch|web_search|fetch)$/i,'网络','globe'],[/^(sleep|wait|wait_for)$/i,'等待','pause'],[/^(task|agent|spawn_agent|send_message|followup_task|wait_agent|close_agent|resume_agent|send_input)$/i,'子 Agent','branch']];
+const TOOL_KINDS=[[/^(bash|shell|exec_command|exec|local_shell|run|run_command|write_stdin|BashOutput)$/i,'运行','terminal'],[/^(read|read_file|view|cat|notebookread)$/i,'读取','file'],[/^(edit|edit_file|multiedit|write|write_file|apply_patch|notebookedit|str_replace)/i,'编辑','pen'],[/^(grep|glob|search|find|ls|rg)$/i,'搜索','search'],[/^(webfetch|websearch|web_search|search_web|fetch)$/i,'网络','globe'],[/^(sleep|wait|wait_for|manage_task|schedule)$/i,'等待','pause'],[/^(task|agent|spawn_agent|invoke_subagent|define_subagent|manage_subagents|run_workflow|swarm|send_message|followup_task|wait_agent|close_agent|resume_agent|send_input)$/i,'子 Agent','branch']];
 function toolKind(name=''){for(const [re,label,i] of TOOL_KINDS)if(re.test(name))return {label,icon:i};return {label:name||'工具',icon:'tool'};}
 // Codex "code mode" wraps calls in JS: text(await tools.exec_command({cmd:"…"})).
 const tlJsStr=s=>{try{return JSON.parse('"'+s+'"');}catch(_){return s;}};
@@ -16,7 +16,7 @@ function codeModeSummary(t){const calls=codeModeCalls(t);if(!calls.length)return
  const s=cmds.length?cmds[0].split('\n').find(x=>x.trim())||cmds[0]:calls.every(c=>c==='write_stdin')?'查看运行中命令的输出':calls[0];
  return s.trim()+(calls.length>1?'  ·  共 '+calls.length+' 步':'');}
 const tlIsCode=t=>/^\s*(text\()?await tools\./.test(String(t||''));
-function toolSummary(m){let t=m.text||'';const code=tlIsCode(t)?codeModeSummary(t):'';if(code)return code;try{const v=JSON.parse(t);if(v&&typeof v==='object')t=v.command||v.cmd||v.file_path||v.path||v.pattern||v.query||v.url||v.description||v.message||v.prompt||Object.values(v).find(x=>typeof x==='string')||t;}catch(_){}
+function toolSummary(m){let t=m.text||'';const code=tlIsCode(t)?codeModeSummary(t):'';if(code)return code;try{const v=JSON.parse(t);if(v&&typeof v==='object')t=v.command||v.cmd||v.CommandLine||v.file_path||v.path||v.Path||v.pattern||v.query||v.url||v.description||v.Role||v.message||v.Message||v.prompt||v.Prompt||Object.values(v).find(x=>typeof x==='string')||t;}catch(_){}
  if(Array.isArray(t))t=t.join(' ');t=String(t).replace(/^\s*(bash\s+-lc\s+|\/bin\/\w+\s+-c\s+)/,'').trim();return tlCmdLine(t);}
 // The line of a shell script that says what it does: skip cd, variable setup, echo banners and comments.
 const TL_SETUP=/^\s*(cd\s+\S+|export\s+\S+|[A-Za-z_]\w*=\S*|set\s+-\w+|source\s+\S+|\.\s+\S+|echo\s+["']?[=#\-─━ ]*.*|#.*|)\s*;?\s*$/;
@@ -25,8 +25,8 @@ function tlCmdLine(t){
  let c=pick,prev;do{prev=c;c=c.replace(/^cd\s+\S+\s*(&&|;)\s*/,'').replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)+(?=\S)/,'');}while(c!==prev);return c||pick;}
 // Show the command itself when a tool input is a JSON envelope around it (or a code-mode script).
 function toolInput(m){if(tlIsCode(m.text)){const c=codeModeCmds(m.text);if(c.length)return c.map(x=>'$ '+x).join('\n\n');}
- try{const v=JSON.parse(m.text);if(v&&typeof v==='object'&&!Array.isArray(v)){const c=v.command??v.cmd;if(typeof c==='string')return c;if(Array.isArray(c))return c.join(' ');}}catch(_){}return m.text;}
-function resultFailed(r){return !!r&&(r.title==='执行失败'||/(^|\n)(Exit code|Process exited with code):?\s*[1-9]/.test(r.text)||/^Error:/.test(r.text)||!!resultInfo(r)?.tests?.fail);}
+ try{const v=JSON.parse(m.text);if(v&&typeof v==='object'&&!Array.isArray(v)){const c=v.command??v.cmd??v.CommandLine;if(typeof c==='string')return c;if(Array.isArray(c))return c.join(' ');}}catch(_){}return m.text;}
+function resultFailed(r){return !!r&&(r.title==='执行失败'||/(^|\n)(Exit code|Process exited with code|Command exited with code):?\s*[1-9]/.test(r.text)||/^Error:/.test(r.text)||!!resultInfo(r)?.tests?.fail);}
 
 // ─── What a tool call did, for one-line summaries ───────────────────────────
 // Parsed once per message (messages are immutable once read).
@@ -59,13 +59,13 @@ function toolInfo(t,r){
  if(!t){info.text=r?.title||'输出';return info;}
  const a=tlArgs(t),code=tlIsCode(t.text);
  const setFile=p=>{if(!p)return;const [n,d]=tlSplitPath(p);info.file=n;info.dir=d;info.path=String(p);};
- if(/^(edit|str_replace|str_replace_based_edit_tool)$/i.test(name)&&a){setFile(a.file_path||a.path);info.diffs.push({file:a.file_path||a.path,...tlDiff(a.old_string??a.old_str,a.new_string??a.new_str)});}
+ if(/^(edit|edit_file|str_replace|str_replace_based_edit_tool)$/i.test(name)&&a){const fp=a.file_path||a.path||a.Path;setFile(fp);info.diffs.push({file:fp,...tlDiff(a.old_string??a.old_str??a.Target,a.new_string??a.new_str??a.Replacement)});}
  else if(/^multiedit$/i.test(name)&&a){setFile(a.file_path);(a.edits||[]).forEach(e=>info.diffs.push({file:a.file_path,...tlDiff(e.old_string,e.new_string)}));}
- else if(/^write$/i.test(name)&&a){setFile(a.file_path||a.path);info.label='写入';const lines=String(a.content??'').split('\n');info.diffs.push({file:a.file_path||a.path,lines:lines.slice(0,400).map(l=>['add',l]),add:tlLines(a.content),del:0,whole:true});}
+ else if(/^(write|write_file)$/i.test(name)&&a){const fp=a.file_path||a.path||a.Path,body=a.content??a.Content??'';setFile(fp);info.label='写入';const lines=String(body).split('\n');info.diffs.push({file:fp,lines:lines.slice(0,400).map(l=>['add',l]),add:tlLines(body),del:0,whole:true});}
  else if(/^notebookedit$/i.test(name)&&a){setFile(a.notebook_path);}
  else if(/apply_patch/i.test(name)||/^\*\*\* Begin Patch/m.test(t.text)&&!code){const src=a?.input||a?.patch||t.text;tlPatch(src).forEach(f=>info.diffs.push(f));if(info.diffs[0])setFile(info.diffs[0].file);info.label='编辑';info.icon='pen';}
  else if(code&&codeModeCalls(t.text).includes('apply_patch')){const m=t.text.match(/\b(?:input|patch)\s*:\s*"((?:[^"\\]|\\.)*)"/);if(m){tlPatch(tlJsStr(m[1])).forEach(f=>info.diffs.push(f));if(info.diffs[0])setFile(info.diffs[0].file);info.label='编辑';info.icon='pen';}}
- else if(kind.label==='读取'&&a){setFile(a.file_path||a.path);if(a.offset)info.range='第 '+a.offset+(a.limit?'–'+(Number(a.offset)+Number(a.limit)-1):'')+' 行';}
+ else if(kind.label==='读取'&&a){setFile(a.file_path||a.path||a.Path);if(a.offset)info.range='第 '+a.offset+(a.limit?'–'+(Number(a.offset)+Number(a.limit)-1):'')+' 行';else if(a.StartLine)info.range='第 '+a.StartLine+(a.EndLine?'–'+a.EndLine:'')+' 行';}
  info.diffs.forEach(d=>{info.add+=d.add;info.del+=d.del;});
  if(info.diffs.length>1&&new Set(info.diffs.map(d=>d.file)).size>1)info.text=info.diffs.length+' 个文件';
  if(!info.file&&!info.text)info.text=toolSummary(t);
@@ -74,7 +74,7 @@ function toolInfo(t,r){
 function resultInfo(r){
  if(!r)return null;if(TL_RESULT.has(r))return TL_RESULT.get(r);
  const all=String(r.text||''),t=all.length>8000?all.slice(0,2000)+'\n'+all.slice(-6000):all;
- const ex=t.match(/(?:^|\n)(?:Exit code|Process exited with code):?\s*(-?\d+)/);let pass=0,fail=0,found=false,m;
+ const ex=t.match(/(?:^|\n)(?:Exit code|Process exited with code|Command exited with code):?\s*(-?\d+)/);let pass=0,fail=0,found=false,m;
  if((m=t.match(/(?:^|\n)Ran (\d+) tests? in/))){found=true;const f=t.match(/FAILED \(([^)]*)\)/);if(f)for(const x of f[1].matchAll(/(failures|errors)=(\d+)/g))fail+=+x[2];pass=Math.max(0,+m[1]-fail);}
  else if(/\b\d+ passed\b/.test(t)){found=true;for(const x of t.matchAll(/\b(\d+) passed\b/g))pass=Math.max(pass,+x[1]);for(const x of t.matchAll(/\b(\d+) (?:failed|errors?)\b/g))fail=Math.max(fail,+x[1]);}
  else if((m=t.match(/(?:^|\n)# pass (\d+)/))){found=true;pass=+m[1];const f=t.match(/(?:^|\n)# fail (\d+)/);fail=f?+f[1]:0;}

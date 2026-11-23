@@ -66,7 +66,7 @@ class CreateTests(unittest.TestCase):
 
     def test_info_lists_kinds_workspaces_and_dirs(self):
         info = bridge.handle({"v": 1, "op": "createInfo", "session": "default"})
-        self.assertEqual([k["kind"] for k in info["kinds"]], ["codex", "claude", "ch"])
+        self.assertEqual([k["kind"] for k in info["kinds"]], ["codex", "claude", "agy", "ch"])
         self.assertEqual([w["workspace_id"] for w in info["workspaces"]], ["w1", "w3"])
         paths = [d["path"] for d in info["dirs"]]
         self.assertEqual(paths[0], str(self.project))

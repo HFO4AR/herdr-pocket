@@ -41,6 +41,19 @@ const SLASH_BUILTIN={
   ['hooks','查看和管理生命周期钩子',1],['keymap','修改快捷键',1],['vim','开关 Vim 编辑模式'],['raw','切换原始滚动模式，方便复制'],
   ['plugins','浏览插件',1],['apps','管理应用',1],['import','从 Claude Code 导入设置和对话',1],['feedback','把日志发给维护者',1],
   ['rollout','显示对话记录文件的路径'],['debug-config','显示配置来源，排查用'],['logout','退出 Codex 登录'],['quit','退出 Codex']],
+ // Antigravity CLI (agy 1.5.x): built-in slash commands.
+ agy:[
+  ['help','查看帮助和快捷键',1],['clear','清空上下文开新对话（/new 也行）'],['new','开一段新对话'],['compact','压缩上下文，把前面的对话总结一下'],
+  ['resume','浏览并继续之前的对话',1],['fork','从当前位置分叉一段新对话'],['rewind','把对话或改动退回到之前某一步',1],['undo','撤销上一步'],
+  ['model','切换模型和推理强度',1],['effort','设置推理强度',1],['mode','查看或切换执行模式',1],['plan','先做方案规划，不直接改代码'],
+  ['goal','设定长期目标，达成前持续推进'],['grill-me','通过交互提问澄清设计细节'],['boost','深度思考和多角度严格验证'],
+  ['teamwork','用多 Agent 协作完成复杂任务'],['swarm','管理多 Agent 协作面板',1],['schedule','设置定时或周期任务'],
+  ['browser','浏览器自动化和网页交互'],['learn','记住你的偏好或复杂环境配置'],['rename','给当前对话改名'],
+  ['config','打开设置面板',1],['settings','打开设置面板',1],['permissions','查看和管理权限规则',1],['statusline','开关底部状态栏'],
+  ['thinking','开关思考过程显示'],['mcp','管理 MCP 服务器',1],['plugin','管理插件',1],['skills','查看可用技能',1],
+  ['agents','查看和管理可用 Agent',1],['hooks','查看钩子配置',1],['add-dir','添加工作目录到当前会话'],
+  ['copy','复制最后一条回复'],['export','导出当前对话',1],['diff','查看当前未提交改动',1],
+  ['antigravity-guide','查阅 Antigravity 官方使用指南'],['feedback','向团队反馈问题',1],['exit','退出 Antigravity CLI'],['quit','退出 Antigravity CLI']],
  // opencode 1.2.20: the TUI's own command list (read from the installed binary). Most open a dialog.
  opencode:[
   ['new','开一段新对话（/clear 也行）'],['sessions','切换到之前的对话',1],['models','切换模型',1],['agents','切换 Agent',1],

@@ -1,7 +1,7 @@
 # Herdr Pocket
 
-**在手机上和电脑里的 Claude Code、Codex 对话的开源 Android 客户端。**
-**Open-source Android app for chatting with Claude Code and OpenAI Codex CLI agents running in [Herdr](https://herdr.dev) on your computer, over SSH.**
+**在手机上和电脑里的 Claude Code、Codex、Antigravity CLI 对话的开源 Android 客户端。**
+**Open-source Android app for chatting with Claude Code, OpenAI Codex CLI, and Antigravity CLI (`agy`) agents running in [Herdr](https://herdr.dev) on your computer, over SSH.**
 
 [![Latest release](https://img.shields.io/github/v/release/HFO4AR/herdr-pocket?include_prereleases&label=release)](https://github.com/HFO4AR/herdr-pocket/releases)
 [![Build](https://github.com/HFO4AR/herdr-pocket/actions/workflows/build.yml/badge.svg)](https://github.com/HFO4AR/herdr-pocket/actions/workflows/build.yml)

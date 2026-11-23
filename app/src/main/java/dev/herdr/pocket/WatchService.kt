@@ -439,7 +439,7 @@ class WatchService : Service() {
     private fun displayTitle(a: JSONObject): String {
         val kind = a.optString("agent")
         val name = agentName(kind)
-        val generic = Regex("^[^:]{1,60}:\\s*(ch|claude|codex|bash|zsh|sh|ssh" + (if (kind.isEmpty()) "" else "|" + Regex.escape(kind)) + ")$", RegexOption.IGNORE_CASE)
+        val generic = Regex("^[^:]{1,60}:\\s*(ch|claude|codex|bash|zsh|sh|ssh" + (if (kind.isEmpty()) "" else "|" + Regex.escape(kind)) + ")(?:\\s+.*)?$", RegexOption.IGNORE_CASE)
         for (raw in listOf(a.optString("title"), a.optString("terminal_title_stripped"), a.optString("terminal_title"))) {
             val clean = raw.replace(Regex("^[\\s✳✻✽✶⠀-⣿·•*]+"), "").replace(Regex("\\s*\\|\\s*[^|]+$"), "").trim()
             if (clean.isNotEmpty() && !generic.matches(clean) && !clean.equals(name, true)) return "$name · ${clean.take(40)}"

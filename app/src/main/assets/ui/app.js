@@ -97,7 +97,7 @@ const AGENT_KINDS={claude:['Claude','Cl'],codex:['Codex','Cx'],opencode:['OpenCo
  droid:['Droid','Dr'],amp:['Amp','Am'],grok:['Grok','Gk'],hermes:['Hermes','He'],kilo:['Kilo','Kl'],qodercli:['Qoder','Qd'],
  qwen:['Qwen','Qw'],maki:['Maki','Mk'],pi:['Pi','Pi'],mastracode:['Mastra Code','Ma']};
 // Kinds whose conversation files the bridge reads (bridge TRANSCRIPT_PROVIDERS). Others open on 终端.
-const TRANSCRIPT_KINDS=['claude','codex'];
+const TRANSCRIPT_KINDS=['claude','codex','agy'];
 function kindSafe(p){return typeof p==='string'&&/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(p)?p.toLowerCase():'';}
 function providerName(p){const k=kindSafe(p);return AGENT_KINDS[k]?.[0]||(k?k[0].toUpperCase()+k.slice(1):'Agent');}
 function kindInitials(p){const k=kindSafe(p);return AGENT_KINDS[k]?.[1]||(k?k[0].toUpperCase()+(k[1]||''):'');}
@@ -105,12 +105,12 @@ function hasTranscript(p){return TRANSCRIPT_KINDS.includes(p);}
 // Herdr lists a ch pane as agent "ch" with display_agent "claude"/"codex": the conversation,
 // history and sub-agents are that agent's; prompts and keys still go to the ch pane itself.
 function agentProvider(a){const shown=kindSafe(a?.display_agent);return hasTranscript(shown)?shown:kindSafe(a?.agent);}
-// A live agent whose conversation the app cannot read (any kind but Claude / Codex).
+// A live agent whose conversation the app cannot read (any kind not in TRANSCRIPT_KINDS).
 function noTranscript(a){return !!a?.agent&&!hasTranscript(agentProvider(a));}
 // Prefer names that tell agents apart: Herdr's agent title, a meaningful terminal
-// title (not the generic "<dir>: ch" / "<dir>: claude"), then the first prompt.
+// title (not the generic "<dir>: ch" / "<dir>: claude" / "<dir>: agy --…"), then the first prompt.
 function cleanTitle(t){return String(t||'').replace(/<\/?pasted_content(?:\s+id="[^"]{0,40}")?\s*>/g,' ').replace(/^[\s✳✻✽✶⠀-⣿·•*]+/,'').replace(/\s*\|\s*[^|]+$/,'').trim();}
-function genericTitle(t,a){if(!t||/^[^:]{1,60}:\s*(ch|claude|codex|bash|zsh|sh|ssh)$/i.test(t)||t===a.agent||/^(claude|codex)( code)?$/i.test(t))return true;
+function genericTitle(t,a){if(!t||/^[^:]{1,60}:\s*(ch|claude|codex|bash|zsh|sh|ssh)$/i.test(t)||/^[^:]{1,60}:\s*agy(\s|$)/i.test(t)||t===a.agent||/^(claude|codex)( code)?$/i.test(t)||/^antigravity(\s+cli)?$/i.test(t))return true;
  const k=kindSafe(a.agent);return !!k&&(t.toLowerCase()===providerName(k).toLowerCase()||new RegExp('^[^:]{1,60}:\\s*'+k+'$','i').test(t));}
 function titleOf(a){
  // A ch pane's own title is often the long attach command ("ch --host … resume …"). Once its
@@ -799,7 +799,7 @@ function linkHistory(a,rec){
 // Day sections (sticky), filter chips with counts, debounced search and endless scrolling.
 // Filters work on what is loaded; a "+" on a count means more pages are still on the computer.
 let searchTimer;
-const HISTORY_FILTERS=[['all','全部',()=>true],['codex','Codex',r=>r.provider==='codex'],['claude','Claude',r=>r.provider==='claude'],['child','子 Agent',r=>!!r.parent]];
+const HISTORY_FILTERS=[['all','全部',()=>true],['codex','Codex',r=>r.provider==='codex'],['claude','Claude',r=>r.provider==='claude'],['agy','Antigravity',r=>r.provider==='agy'],['child','子 Agent',r=>!!r.parent]];
 function historyPage(main){
  if(!requireDevice(main))return;
  const head=el('div','row list-actions search-row');

@@ -13,7 +13,7 @@ function fileViewButton(ref){
  const box=el('div','fv-entry');const b=btn('查看文件内容','primary fv-open',()=>fileView(ref),'file');
  box.append(b,el('small','fv-hint','只读。点了才会读取电脑上的这个文件，最多显示 512 KB。'));return box;}
 function fvArgs(path){
- const c=S.chat||{},rec=c.record,args={path,provider:c.provider==='codex'?'codex':'claude'};
+ const c=S.chat||{},rec=c.record,args={path,provider:hasTranscript(c.provider)?c.provider:'claude'};
  const cwd=typeof tlCwd==='function'?tlCwd():'';if(cwd)args.cwd=cwd;
  if(rec?.id)args.record_id=rec.id;const far=rec?.remote||c.agent?.history_ref?.remote;if(far)args.remote=far;
  return args;}
