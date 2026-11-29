@@ -4105,10 +4105,12 @@ def codex_draft(text, ansi):
     while lines and not lines[-1].strip(): lines.pop(); colored.pop()
     i = codex_composer(lines)
     if i is None: return None
-    body = [lines[i].lstrip()[1:]]
-    for line in lines[i + 1:]:
-        if not line.strip(): break
-        body.append(line)
+    # Find the separator from the footer side. compose_prompt puts a blank line
+    # between the caption and the attachment paths, and drafts may contain more.
+    footer = next(j for j in range(len(lines) - 1, i, -1) if CODEX_FOOTER_RE.search(lines[j]))
+    end = next((j for j in range(footer - 1, i, -1) if not lines[j].strip()), footer)
+    body = [lines[i].lstrip()[1:], *lines[i + 1:end]]
+    while len(body) > 1 and not body[-1].strip(): body.pop()
     draft = "\n".join(body).strip(" \u00a0\n\t")
     if not draft: return ""
     after = colored[i].split("›", 1)[1] if "›" in colored[i] else ""

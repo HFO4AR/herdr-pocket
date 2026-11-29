@@ -90,6 +90,29 @@ class HerdrBoxTests(unittest.TestCase):
         result = self.send(IDS[0], "Reply with just: OK")
         self.assertEqual((self.tui.submitted, result["replaced"], result["verified"]), (["Reply with just: OK"], True, True))
 
+    def test_codex_submits_the_caption_and_attachment_after_a_blank_line(self):
+        self.agent["agent"] = "codex"
+        for i, ref in enumerate((("file", "/tmp/example/archive.zip"), ("local", "/tmp/example/photo.jpg"),
+                                 ("remote", "ch-file://" + "a" * 64 + ".png"))):
+            with self.subTest(ref=ref):
+                self.tui = BoxTui("codex")
+                text = bridge.compose_prompt("看看这个附件", [ref])
+                result = self.send(IDS[i], text)
+                self.assertTrue(result["verified"])
+                self.assertEqual(self.tui.submitted, [text])
+                self.assertEqual(self.tui.keys, ["enter"])
+
+    def test_codex_different_attachment_after_the_same_caption_gets_no_enter(self):
+        self.agent["agent"] = "codex"
+        self.tui = BoxTui("codex")
+        text = bridge.compose_prompt("同一段说明", [("file", "/tmp/example/one.zip")])
+        paste = self.tui.paste
+        self.tui.paste = lambda value: paste(value.replace("one.zip", "two.zip"))
+        with self.assertRaises(bridge.BridgeError):
+            self.send(IDS[0], text)
+        self.assertEqual(self.receipt(IDS[0]), {"sent": False, "rejected": "other"})
+        self.assertEqual(self.enters(), 0)
+
     def test_a_box_that_will_not_clear_is_refused_without_typing(self):
         self.tui = BoxTui("claude", "keep me"); self.tui.frozen = True
         with self.assertRaisesRegex(bridge.BridgeError, "^没发出去：它输入框里原来的字没能清干净"):
