@@ -90,9 +90,12 @@ def tap(text, editable=False):
     for _ in range(5):
         node=stable(text,editable)
         if node is not None:
-            x1,y1,x2,y2=map(int,re.findall(r'\d+',node.attrib['bounds']))
-            run('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2));time.sleep(.6);return node
-        if editable:
+            # WebView can expose a button below the keyboard with inverted bounds.
+            # Its midpoint would type a key. Scroll and observe again before tapping.
+            x1,y1,x2,y2=map(int,re.findall(r'-?\d+',node.attrib['bounds']))
+            if 0 <= x1 < x2 and 0 <= y1 < y2:
+                run('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2));time.sleep(.6);return node
+        if editable or node is not None:
             run('shell','input','swipe','540','1200','540','650','250')
         time.sleep(.6)
     raise AssertionError('Missing UI action: '+text+on_screen())
@@ -185,7 +188,7 @@ def main():
     fill('SSH 用户名','fixture')
     fill('登录密码','test-password')
     fill('设备名称','Test-workstation')
-    run('shell','input','keyevent','4')
+    hide_keyboard()
     tap('保存设备');expect('密码已加密保存')
     run('shell','am','force-stop','dev.herdr.pocket')
     run('shell','am','start','-W','-n','dev.herdr.pocket/.MainActivity')
@@ -504,7 +507,7 @@ def real_ssh(c):
     fill('SSH 用户名','pocket-fixture')
     fill('登录密码','pocket-fixture-password')
     fill('设备名称','Fixture-host')
-    run('shell','input','keyevent','4')
+    hide_keyboard()
     tap('保存并连接')
     # First connection: the app shows the host key and connects only after 信任并连接.
     wait_for(['信任并连接'],40);screenshot('ssh-trust');tap('信任并连接')
