@@ -1,0 +1,50 @@
+/* Voice input (voice.js): hold-to-speak mic button in the composer and floating HUD above it.
+   Tokens from app.css; meets WCAG AA in light and dark themes and respects reduced motion. */
+.composer .voice-btn{width:40px;min-width:40px;min-height:40px;border-radius:50%;color:var(--muted);flex-shrink:0;
+ touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.composer .voice-btn svg{width:20px;height:20px}
+.composer .voice-btn:active{transform:none}
+.composer .voice-btn.recording{background:var(--soft);color:var(--accent);box-shadow:0 0 0 4px var(--focus-halo);animation:voice-ring 1.4s ease-in-out infinite}
+.composer .voice-btn.cancelling{background:var(--danger-soft);color:var(--danger);box-shadow:0 0 0 4px var(--danger-line);animation:none}
+.composer .voice-btn.finishing{background:var(--soft);color:var(--accent);animation:none}
+.composer.voice-active{border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 3px var(--focus-halo)}
+.composer.voice-cancel{border-color:var(--danger);box-shadow:0 0 0 3px var(--danger-line)}
+@keyframes voice-ring{0%,100%{box-shadow:0 0 0 3px var(--focus-halo)}50%{box-shadow:0 0 0 7px var(--focus-halo)}}
+@media(max-width:360px){.composer{gap:4px}.composer .voice-btn,.composer .attach{width:38px;min-width:38px}}
+
+/* Floating voice HUD: sits directly above the composer without stealing pointer capture. */
+.voice-hud{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);width:min(calc(100vw - 24px),420px);
+ background:var(--raised);border:1px solid var(--soft-line);border-radius:var(--radius-sheet);box-shadow:var(--shadow-lift);
+ padding:14px 16px 12px;z-index:35;pointer-events:none;color:var(--ink);animation:voice-in .16s var(--ease-out);
+ transition:border-color .15s var(--ease),background-color .15s var(--ease)}
+.voice-hud.cancelling{border-color:var(--danger-line);background:var(--danger-soft)}
+.voice-hud.keyboard{pointer-events:auto}
+@keyframes voice-in{from{opacity:0;transform:translate(-50%,8px) scale(.97)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+
+.voice-top{display:flex;align-items:center;gap:10px;min-height:26px}
+.voice-bars{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 2px;flex-shrink:0}
+.voice-bar{width:3px;height:6px;border-radius:2px;background:var(--accent);transition:height .08s linear,background-color .15s}
+.voice-hud.cancelling .voice-bar{background:var(--danger);height:6px!important}
+.voice-cancel-ic{display:none;width:20px;height:20px;color:var(--danger);flex-shrink:0}
+.voice-hud.cancelling .voice-bars{display:none}
+.voice-hud.cancelling .voice-cancel-ic{display:block}
+.voice-status{font-size:var(--fs-md);font-weight:650;color:var(--ink);flex:1;min-width:0}
+.voice-hud.cancelling .voice-status{color:var(--danger)}
+.voice-time{font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums;flex-shrink:0}
+.voice-hud.cancelling .voice-time{color:var(--danger)}
+
+.voice-live{margin:10px 0 8px;padding:9px 12px;border-radius:var(--radius-control);background:var(--bg);border:1px solid var(--line);
+ font-size:var(--fs-base);line-height:1.5;color:var(--ink);min-height:42px;max-height:108px;overflow:auto;
+ white-space:pre-wrap;overflow-wrap:anywhere}
+.voice-live.empty{color:var(--faint)}
+.voice-hud.cancelling .voice-live{background:var(--surface);border-color:var(--danger-line);color:var(--muted)}
+
+.voice-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:var(--fs-xs);color:var(--muted);line-height:1.4;text-align:center}
+.voice-hud.cancelling .voice-hint{color:var(--danger);font-weight:600}
+.voice-hint svg{width:14px;height:14px}
+.voice-hud.keyboard .voice-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.voice-actions{display:none}
+
+.reduce-motion .composer .voice-btn.recording,.reduce-motion .voice-hud{animation:none}
+@media(prefers-reduced-motion:reduce){.composer .voice-btn.recording,.voice-hud{animation:none}}
+@media(max-height:520px){.voice-hud{padding:10px 14px}.voice-live{margin:6px 0;max-height:66px;min-height:36px}}

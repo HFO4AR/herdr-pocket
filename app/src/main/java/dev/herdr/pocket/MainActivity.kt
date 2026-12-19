@@ -43,12 +43,14 @@ private const val ASK_PHOTOS = 44
 private const val PICK_KEY = 45
 private const val PICK_UPLOAD = 46
 private const val SAVE_AS = 47
+private const val PICK_VOICE = 48
+private const val ASK_AUDIO = 49
 
 private const val MAX_UPLOAD_PICK = 50
 
 // Keep in sync with scripts/ui_bundle.cjs (browser tests). app.js is last: it boots the UI.
-private val UI_CSS = listOf("ui/vendor/xterm.css", "ui/app.css", "ui/chat.css", "ui/timeline.css", "ui/markdown.css", "ui/follow.css", "ui/answer.css", "ui/images.css", "ui/imgedit.css", "ui/files.css", "ui/queue.css", "ui/dirpick.css", "ui/create.css", "ui/slash.css", "ui/panel.css", "ui/rename.css", "ui/close.css", "ui/settings.css", "ui/ccswitch.css", "ui/keys.css", "ui/onboard.css", "ui/resume.css", "ui/hops.css", "ui/native.css", "ui/lists.css", "ui/help.css", "ui/find.css", "ui/terminals.css", "ui/termkeys.css", "ui/glyphs.css", "ui/ansi.css", "ui/kids.css", "ui/bg.css", "ui/mode.css", "ui/foot.css", "ui/activity.css", "ui/tmux.css", "ui/hpanes.css", "ui/pickup.css", "ui/guard.css", "ui/sftp.css", "ui/office.css", "ui/chconsole.css", "ui/layout.css")
-private val UI_JS = listOf("ui/markdown.js", "ui/ansi.js", "ui/timeline.js", "ui/images.js", "ui/imgedit.js", "ui/files.js", "ui/answer.js", "ui/demo.js", "ui/follow.js", "ui/queue.js", "ui/dirpick.js", "ui/create.js", "ui/slash.js", "ui/panel.js", "ui/rename.js", "ui/close.js", "ui/cache.js", "ui/settings.js", "ui/ccswitch.js", "ui/keys.js", "ui/hops.js", "ui/onboard.js", "ui/resume.js", "ui/native.js", "ui/glance.js", "ui/help.js", "ui/find.js", "ui/fileview.js", "ui/kids.js", "ui/bg.js", "ui/mode.js", "ui/foot.js", "ui/activity.js", "ui/termkeys.js", "ui/app.js", "ui/tmux.js", "ui/hpanes.js", "ui/pickup.js", "ui/guard.js", "ui/sftp.js", "ui/office.js", "ui/chconsole.js", "ui/layout.js")
+private val UI_CSS = listOf("ui/vendor/xterm.css", "ui/app.css", "ui/chat.css", "ui/timeline.css", "ui/markdown.css", "ui/follow.css", "ui/answer.css", "ui/images.css", "ui/imgedit.css", "ui/files.css", "ui/queue.css", "ui/dirpick.css", "ui/create.css", "ui/slash.css", "ui/panel.css", "ui/rename.css", "ui/close.css", "ui/settings.css", "ui/ccswitch.css", "ui/keys.css", "ui/onboard.css", "ui/resume.css", "ui/hops.css", "ui/native.css", "ui/lists.css", "ui/help.css", "ui/find.css", "ui/terminals.css", "ui/termkeys.css", "ui/glyphs.css", "ui/ansi.css", "ui/kids.css", "ui/bg.css", "ui/mode.css", "ui/foot.css", "ui/voice.css", "ui/activity.css", "ui/tmux.css", "ui/hpanes.css", "ui/pickup.css", "ui/guard.css", "ui/sftp.css", "ui/office.css", "ui/chconsole.css", "ui/layout.css")
+private val UI_JS = listOf("ui/markdown.js", "ui/ansi.js", "ui/timeline.js", "ui/images.js", "ui/imgedit.js", "ui/files.js", "ui/answer.js", "ui/demo.js", "ui/follow.js", "ui/queue.js", "ui/dirpick.js", "ui/create.js", "ui/slash.js", "ui/panel.js", "ui/rename.js", "ui/close.js", "ui/cache.js", "ui/settings.js", "ui/ccswitch.js", "ui/keys.js", "ui/hops.js", "ui/onboard.js", "ui/resume.js", "ui/native.js", "ui/glance.js", "ui/help.js", "ui/find.js", "ui/fileview.js", "ui/kids.js", "ui/bg.js", "ui/mode.js", "ui/foot.js", "ui/voice.js", "ui/activity.js", "ui/termkeys.js", "ui/app.js", "ui/tmux.js", "ui/hpanes.js", "ui/pickup.js", "ui/guard.js", "ui/sftp.js", "ui/office.js", "ui/chconsole.js", "ui/layout.js")
 
 /** Bundled offline UI only. No web navigation or remote resource can reach the native bridge. */
 class MainActivity : Activity() {
@@ -85,6 +87,8 @@ class MainActivity : Activity() {
     }
     // Something shared from another app, waiting for the page to be ready (see ShareIn).
     private var pendingShare: String? = null
+    // Native Android speech recognition for hold-to-speak voice input (VoiceInput.kt).
+    private lateinit var voice: VoiceInput
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +97,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ImagePrep.init(java.io.File(noBackupFilesDir, "outgoing-pictures"))
         core.init(this)
+        voice = VoiceInput(this, ASK_AUDIO, PICK_VOICE) { ev -> event(ev) }
         if (core.alertsEnabled) WatchService.ensureChannels(this)
         applySecure()
         SystemBars.edgeToEdge(window)
@@ -494,6 +499,17 @@ class MainActivity : Activity() {
                             val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
                             try { startActivity(intent); success(id, JSONObject()) } catch (e: Exception) { failure(id, IllegalStateException("打不开系统通知设置")) }
                         }
+                        "openAppSettings" -> runOnUiThread {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null))
+                            try { startActivity(intent); success(id, JSONObject()) } catch (e: Exception) { failure(id, IllegalStateException("打不开应用权限设置")) }
+                        }
+                        // 语音输入 (VoiceInput.kt): Android SpeechRecognizer + RecognizerIntent fallback.
+                        "voiceStart" -> runOnUiThread {
+                            try { success(id, voice.start(req.optString("id").take(64).ifEmpty { id }, req.optString("language"))) }
+                            catch (e: Exception) { failure(id, e) }
+                        }
+                        "voiceStop" -> runOnUiThread { voice.stop(req.optString("id").take(64)); success(id, JSONObject()) }
+                        "voiceCancel" -> runOnUiThread { voice.cancel(req.optString("id").take(64)); success(id, JSONObject()) }
                         "cacheGet" -> {
                             val device = cacheDevice(req)
                             val text = device?.let { core.cache.get(it, cacheKey(req)) }
@@ -746,6 +762,7 @@ class MainActivity : Activity() {
         if (requestCode == PICK_KEY) { onKeyPicked(resultCode, data); return }
         if (requestCode == PICK_UPLOAD) { onUploadsPicked(resultCode, data); return }
         if (requestCode == SAVE_AS) { onSaveAs(resultCode, data); return }
+        if (requestCode == PICK_VOICE) { voice.onDialogResult(resultCode, data); return }
         if (requestCode != PICK_GALLERY && requestCode != PICK_CAMERA) return
         val id = pickId ?: return
         pickId = null
@@ -789,6 +806,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ASK_AUDIO) { voice.onPermissionResult(grantResults); return }
         if (requestCode != ASK_PHOTOS) return
         val (batch, uris) = mediaRetry ?: return
         mediaRetry = null
@@ -798,6 +816,7 @@ class MainActivity : Activity() {
     @Deprecated("Legacy back dispatch")
     override fun onBackPressed() { if (started) web.evaluateJavascript("window.pocketBack()", null) else super.onBackPressed() }
     override fun onPause() {
+        if (::voice.isInitialized) voice.onPause()
         if (started) web.evaluateJavascript("window.setForeground(false)", null)
         watched = false
         // Hand over to the service while the app is not visible. It keeps the SSH session (设置 →
@@ -833,6 +852,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         if (core.shellWake === shellWake) core.shellWake = null
         destroyed = true
+        if (::voice.isInitialized) voice.destroy()
         dev.herdr.pocket.office.OfficePreview.clear()
         core.linkListener = null
         // Swiped away from recents (back never finishes the activity): the connections stay while the
