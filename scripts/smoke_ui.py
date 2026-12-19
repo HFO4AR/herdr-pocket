@@ -86,16 +86,19 @@ def stable(text, editable=False):
     return node
 
 
-def tap(text, editable=False):
+def tap(text, editable=False, *, bottom=None):
     for _ in range(5):
         node=stable(text,editable)
         if node is not None:
             # WebView can expose a button below the keyboard with inverted bounds.
             # Its midpoint would type a key. Scroll and observe again before tapping.
             x1,y1,x2,y2=map(int,re.findall(r'-?\d+',node.attrib['bounds']))
-            if 0 <= x1 < x2 and 0 <= y1 < y2:
+            if 0 <= x1 < x2 and 0 <= y1 < y2 and (bottom is None or y2 <= bottom):
                 run('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2));time.sleep(.6);return node
-        if editable or node is not None:
+        if bottom is not None:
+            # A slow drag keeps the target in view instead of flinging past it.
+            run('shell','input','swipe','540','1450','540','850','600')
+        elif editable or node is not None:
             run('shell','input','swipe','540','1200','540','650','250')
         time.sleep(.6)
     raise AssertionError('Missing UI action: '+text+on_screen())
@@ -460,8 +463,14 @@ def notification_channels(c):
     # Granted up front so the system permission dialog does not cover the app.
     run('shell','pm','grant',PKG,'android.permission.POST_NOTIFICATIONS')
     want=expected_channels()
-    tap(c['tabs']['settings']);expect('后台提醒')
-    tap('后台提醒');time.sleep(1.2);tap('后台提醒');time.sleep(1.5)   # off, then on again through the real switch
+    tap(c['tabs']['settings']);expect('外观')
+    # WebView can report the switch behind the fixed navigation bar. Its centre
+    # then hits the Terminal tab, even though the switch bounds look valid.
+    nav=stable('主导航')
+    assert nav is not None,'Missing bottom navigation'+on_screen()
+    nav_top=int(re.findall(r'-?\d+',nav.attrib['bounds'])[1])
+    tap('后台提醒',bottom=nav_top);time.sleep(1.2)
+    tap('后台提醒',bottom=nav_top);time.sleep(1.5)
     text=run('shell','dumpsys','notification','--noredact').decode(errors='replace')
     have=dumped_channels(text)
     Path('ui-artifacts').mkdir(exist_ok=True)
