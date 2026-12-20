@@ -21,10 +21,10 @@
 .term-stage{flex:1;min-height:0;display:flex;padding:8px 8px 0;background:var(--bg)}
 .term-surface{position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--terminal);color:var(--terminal-ink);border-radius:var(--radius-card) var(--radius-card) var(--radius-control) var(--radius-control);box-shadow:0 0 0 1px var(--terminal-line),var(--shadow)}
 .term-surface.is-off>.pty-host,.term-surface.is-off>.pane-screen{opacity:.5;transition:opacity .2s var(--ease)}
-.pty-host{flex:1;min-height:0;overflow:hidden;padding:10px 2px 6px 12px;background:var(--terminal);touch-action:pan-x pinch-zoom}
+.pty-host{flex:1;min-height:0;overflow:hidden;padding:10px 2px 6px 12px;background:var(--terminal);touch-action:none}
 .pty-host .xterm{height:100%}
 .pty-host .xterm .xterm-viewport{background:var(--terminal)!important}
-.pane-screen{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;margin:0;padding:12px 14px 20px;color:var(--terminal-ink);font:var(--term-fs)/1.55 var(--term-font);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;scrollbar-width:thin;scrollbar-color:var(--term-scrollbar) transparent;outline:none}
+.pane-screen{flex:1;min-height:0;overflow:auto;touch-action:pan-y;-webkit-overflow-scrolling:touch;margin:0;padding:12px 14px 20px;color:var(--terminal-ink);font:var(--term-fs)/1.55 var(--term-font);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;scrollbar-width:thin;scrollbar-color:var(--term-scrollbar) transparent;outline:none}
 .pane-screen::selection,.agent-terminal::selection,.confirm-screen::selection{background:var(--term-selection)}
 /* Jump to the latest line: the chat's round arrow; a coral dot when output arrived below. */
 .term-jump{right:12px;bottom:12px;z-index:2}

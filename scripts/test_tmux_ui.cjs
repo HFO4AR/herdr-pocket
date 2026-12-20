@@ -93,6 +93,17 @@ const colored=await page.locator('#pane-screen span').first().evaluate(n=>n.styl
 assert.ok(colored.startsWith('rgb'),'SGR colors are painted');
 const reads=await calls('tmuxRead');assert.equal(reads[0].target,'%0');
 assert.equal(await overflow(),false);
+// The snapshot has recent tmux scrollback, so a finger drag must move its own
+// scroll container instead of scrolling the page behind the terminal card.
+await page.evaluate(()=>{fx.screen['%0']=Array.from({length:180},(_,i)=>'line '+i).join('\n');});
+await page.waitForFunction(()=>document.getElementById('pane-screen')?.scrollHeight>document.getElementById('pane-screen')?.clientHeight);
+const snapshotBox=await page.locator('#pane-screen').boundingBox();
+const snapshotCdp=await page.context().newCDPSession(page);
+const snapshotX=snapshotBox.x+snapshotBox.width/2;let snapshotY=snapshotBox.y+snapshotBox.height*.65;
+await snapshotCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:snapshotX,y:snapshotY}]});
+for(let i=0;i<12;i++){snapshotY-=18;await snapshotCdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:snapshotX,y:snapshotY}]});}
+await snapshotCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await page.waitForTimeout(100);
+assert.ok(await page.$eval('#pane-screen',n=>n.scrollTop>0),'finger drag scrolls tmux snapshot scrollback');
 await shot('screen');await dark('screen');
 console.log('PASS: a tmux pane opens straight on its colored screen');
 
