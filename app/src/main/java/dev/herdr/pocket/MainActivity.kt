@@ -49,8 +49,8 @@ private const val ASK_AUDIO = 49
 private const val MAX_UPLOAD_PICK = 50
 
 // Keep in sync with scripts/ui_bundle.cjs (browser tests). app.js is last: it boots the UI.
-private val UI_CSS = listOf("ui/vendor/xterm.css", "ui/app.css", "ui/chat.css", "ui/timeline.css", "ui/markdown.css", "ui/follow.css", "ui/answer.css", "ui/images.css", "ui/imgedit.css", "ui/files.css", "ui/queue.css", "ui/dirpick.css", "ui/create.css", "ui/slash.css", "ui/panel.css", "ui/rename.css", "ui/close.css", "ui/settings.css", "ui/ccswitch.css", "ui/keys.css", "ui/onboard.css", "ui/resume.css", "ui/hops.css", "ui/native.css", "ui/lists.css", "ui/help.css", "ui/find.css", "ui/terminals.css", "ui/termkeys.css", "ui/glyphs.css", "ui/ansi.css", "ui/kids.css", "ui/bg.css", "ui/mode.css", "ui/foot.css", "ui/voice.css", "ui/activity.css", "ui/tmux.css", "ui/hpanes.css", "ui/pickup.css", "ui/guard.css", "ui/sftp.css", "ui/office.css", "ui/chconsole.css", "ui/layout.css")
-private val UI_JS = listOf("ui/markdown.js", "ui/ansi.js", "ui/timeline.js", "ui/images.js", "ui/imgedit.js", "ui/files.js", "ui/answer.js", "ui/demo.js", "ui/follow.js", "ui/queue.js", "ui/dirpick.js", "ui/create.js", "ui/slash.js", "ui/panel.js", "ui/rename.js", "ui/close.js", "ui/cache.js", "ui/settings.js", "ui/ccswitch.js", "ui/keys.js", "ui/hops.js", "ui/onboard.js", "ui/resume.js", "ui/native.js", "ui/glance.js", "ui/help.js", "ui/find.js", "ui/fileview.js", "ui/kids.js", "ui/bg.js", "ui/mode.js", "ui/foot.js", "ui/voice.js", "ui/activity.js", "ui/termkeys.js", "ui/app.js", "ui/tmux.js", "ui/hpanes.js", "ui/pickup.js", "ui/guard.js", "ui/sftp.js", "ui/office.js", "ui/chconsole.js", "ui/layout.js")
+private val UI_CSS = listOf("ui/vendor/xterm.css", "ui/app.css", "ui/chat.css", "ui/timeline.css", "ui/markdown.css", "ui/follow.css", "ui/answer.css", "ui/images.css", "ui/imgedit.css", "ui/files.css", "ui/queue.css", "ui/dirpick.css", "ui/create.css", "ui/slash.css", "ui/panel.css", "ui/rename.css", "ui/close.css", "ui/settings.css", "ui/ccswitch.css", "ui/keys.css", "ui/onboard.css", "ui/resume.css", "ui/hops.css", "ui/native.css", "ui/lists.css", "ui/help.css", "ui/find.css", "ui/terminals.css", "ui/termkeys.css", "ui/glyphs.css", "ui/ansi.css", "ui/kids.css", "ui/bg.css", "ui/mode.css", "ui/foot.css", "ui/voice.css", "ui/activity.css", "ui/tmux.css", "ui/hpanes.css", "ui/pickup.css", "ui/guard.css", "ui/sftp.css", "ui/office.css", "ui/chconsole.css", "ui/chchat.css", "ui/layout.css")
+private val UI_JS = listOf("ui/markdown.js", "ui/ansi.js", "ui/timeline.js", "ui/images.js", "ui/imgedit.js", "ui/files.js", "ui/answer.js", "ui/demo.js", "ui/follow.js", "ui/queue.js", "ui/dirpick.js", "ui/create.js", "ui/slash.js", "ui/panel.js", "ui/rename.js", "ui/close.js", "ui/cache.js", "ui/settings.js", "ui/ccswitch.js", "ui/keys.js", "ui/hops.js", "ui/onboard.js", "ui/resume.js", "ui/native.js", "ui/glance.js", "ui/help.js", "ui/find.js", "ui/fileview.js", "ui/kids.js", "ui/bg.js", "ui/mode.js", "ui/foot.js", "ui/voice.js", "ui/activity.js", "ui/termkeys.js", "ui/app.js", "ui/tmux.js", "ui/hpanes.js", "ui/pickup.js", "ui/guard.js", "ui/sftp.js", "ui/office.js", "ui/chconsole.js", "ui/chchat.js", "ui/layout.js")
 
 /** Bundled offline UI only. No web navigation or remote resource can reach the native bridge. */
 class MainActivity : Activity() {
@@ -58,7 +58,9 @@ class MainActivity : Activity() {
     // Several workers: a remote history read can take seconds (it goes through a second SSH hop),
     // and must not hold up a status poll or a key press. Pictures get their own workers so a
     // screenful of thumbnails never queues in front of the conversation.
-    private val executor = Executors.newFixedThreadPool(4)
+    // Reads of another computer's history can take seconds each; a tap must still find a free thread.
+    // Not more: without the resident bridge each request is an SSH channel, and sshd allows 10 of them.
+    private val executor = Executors.newFixedThreadPool(6)
     private val pictures = Executors.newFixedThreadPool(2)
     private val core = PocketCore
     private var destroyed = false
@@ -97,7 +99,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ImagePrep.init(java.io.File(noBackupFilesDir, "outgoing-pictures"))
         core.init(this)
-        voice = VoiceInput(this, ASK_AUDIO, PICK_VOICE) { ev -> event(ev) }
+        voice = VoiceInput(this, ASK_AUDIO, PICK_VOICE, core.settings) { ev -> event(ev) }
         if (core.alertsEnabled) WatchService.ensureChannels(this)
         applySecure()
         SystemBars.edgeToEdge(window)
@@ -510,6 +512,15 @@ class MainActivity : Activity() {
                         }
                         "voiceStop" -> runOnUiThread { voice.stop(req.optString("id").take(64)); success(id, JSONObject()) }
                         "voiceCancel" -> runOnUiThread { voice.cancel(req.optString("id").take(64)); success(id, JSONObject()) }
+                        "voiceInfo" -> runOnUiThread { try { success(id, voice.info()) } catch (e: Exception) { failure(id, e) } }
+                        "voiceEngineSettings" -> runOnUiThread {
+                            try { startActivity(voice.engineSettings(req.getString("package"))); success(id, JSONObject()) } catch (e: Exception) { failure(id, e) }
+                        }
+                        // The keyboard's own voice key is the way out when no system engine works.
+                        "showKeyboard" -> runOnUiThread {
+                            web.requestFocus()
+                            getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(web, 0); success(id, JSONObject())
+                        }
                         "cacheGet" -> {
                             val device = cacheDevice(req)
                             val text = device?.let { core.cache.get(it, cacheKey(req)) }

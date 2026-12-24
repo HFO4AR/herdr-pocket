@@ -48,3 +48,10 @@
 .reduce-motion .composer .voice-btn.recording,.reduce-motion .voice-hud{animation:none}
 @media(prefers-reduced-motion:reduce){.composer .voice-btn.recording,.voice-hud{animation:none}}
 @media(max-height:520px){.voice-hud{padding:10px 14px}.voice-live{margin:6px 0;max-height:66px;min-height:36px}}
+
+/* What was tried when no engine of the phone works. */
+.voice-tried{display:flex;flex-direction:column;margin:var(--sp-2) 0;border:1px solid var(--line);border-radius:var(--radius-card)}
+.voice-engine{display:flex;align-items:center;gap:var(--sp-2);padding:10px 12px}
+.voice-engine+.voice-engine{border-top:1px solid var(--line)}
+.voice-engine strong,.voice-engine small{display:block}
+.voice-engine small{margin-top:2px;color:var(--muted);font-size:var(--fs-xs)}

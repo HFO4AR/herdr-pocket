@@ -28,7 +28,7 @@ const HELP=[
  {id:'chat',title:'和 Agent 对话',parts:[
   {id:'chat-send',h:'发消息',body:[
    '「会话」里点一个 Agent 打开对话，写好点发送。手机上回车是换行；接了实体键盘直接回车发送，Shift+Enter 换行。',
-   '按住输入框右侧的麦克风按钮可以语音输入：边说边显示识别文字，松手转文字填入输入框，上滑取消；只会填进草稿，看过再手动发送。使用 Android 系统自带语音识别，不经过额外服务器。',
+   '按住输入框右侧的麦克风按钮可以语音输入：边说边显示识别文字，松手转文字填入输入框，上滑取消；只会填进草稿，看过再手动发送。使用 Android 系统自带语音识别，不经过额外服务器。手机里装了几个语音引擎时会依次试；都用不了（小米手机常见的原因是语音引擎自己没有麦克风权限）会告诉你去哪里打开，也可以直接用输入法键盘上的语音键。',
    '发出去的消息会先显示在下面，等对话记录里出现后合并。发送结果不确定（比如中途断网）时草稿会留着，App 不会自动重发，先看一眼再决定。',
    '长按一条消息可以复制全文、引用回复或选择文字。']},
   {id:'chat-queue',h:'排队和「立即发送」',body:[
@@ -221,6 +221,9 @@ async function helpDiagnostics(){
   add('SSH 登录',n('logins')+' 次（手动连接 '+n('connects')+'，断线重连 '+n('reconnects')+'，静默换新 '+n('quietSwaps')+'，密钥测试 '+n('keyProbes')+'）');
   add('回到前台',n('reused')+' 次直接复用，'+n('verified')+' 次检查后复用，'+n('verifyFailed')+' 次检查失败；后台保持 '+n('kept')+' 次，到时断开 '+n('slept')+' 次，通知里断开 '+n('notificationDisconnects')+' 次');}
  add('设置','后台保持连接 '+(p.keepAlive===false?'关':(p.keepAliveMinutes===0?'一直':((p.keepAliveMinutes||60)>=60?(p.keepAliveMinutes||60)/60+' 小时':p.keepAliveMinutes+' 分钟')))+' · 后台提醒 '+(S.alerts!==false?'开':'关')+' · 系统通知 '+(p.notifications===false?'关':'开')+' · 主题 '+(p.theme||'?')+' · 字号 '+(p.textZoom||100)+'% · 防截图 '+(p.secureScreen?'开':'关'));
+ // Which speech engines the phone has and the last failure: package names and error numbers only.
+ try{const v=await helpWithin(rpc('voiceInfo'),3000),name=x=>/^[A-Za-z0-9_.]{1,80}$/.test(x||'')?x:'';
+  add('语音识别',((v.engines||[]).map(name).filter(Boolean).slice(0,8).join('、')||'没有找到系统引擎')+' · 系统默认 '+(name(v.system)||'未设置')+' · 上次可用 '+(name(v.worked)||'无')+(/^[A-Za-z0-9_.-]{1,80}:-?\d{1,3}$/.test(v.last||'')?' · 上次出错 '+v.last:''));}catch(_){add('语音识别','读取失败');}
  add('最近错误代码',HELP_ERR.length?HELP_ERR.map(e=>e.op+(e.code?':'+e.code:'')+(e.n>1?' ×'+e.n:'')+' ('+ago(Date.now()-e.at)+'前)').join('，'):'无');
  return lines.join('\n');}
 const HELP_ISSUE='https://github.com/HFO4AR/herdr-pocket/issues/new';

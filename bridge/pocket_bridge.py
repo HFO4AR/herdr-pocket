@@ -204,7 +204,7 @@ def agents(prefix, include_history=False, screens=False, links=None):
     _remote_deadline = time.monotonic() + 25
     _remote_results.clear()
     live = [a for a in result if agent_provider(a) in TRANSCRIPT_PROVIDERS]
-    probes = {a["pane_id"]: probe_pane(a, prefix, agent_provider(a)) for a in live}
+    probes = probe_panes(live, prefix)
     prefetch_remote([(probes[a["pane_id"]]["route"], agent_provider(a)) for a in live if probes[a["pane_id"]]["route"]])
     catalog = transcript_catalog() if live else []
     codex_index = (codex_thread_names(), codex_loaded_threads()) if any(agent_provider(a) == "codex" for a in live) else None
@@ -215,7 +215,25 @@ def agents(prefix, include_history=False, screens=False, links=None):
         # A ch pane: the command that attaches it again (`create` with `resume`, kind ch).
         ch = probe.get("ch_resume"); route = history_route(probe)
         if ch and route and Path(route["workspace"]).name == ch["session"]: agent["ch_resume"] = ch
+        # The ch session id, as ch's approval queue names it: the open chat shows its own requests.
+        session = ch_route_session(route)
+        if session: agent["ch_session"] = session
     return result
+
+
+def probe_panes(live, prefix):
+    """probe_pane for each agent. Each one waits for its own Herdr call, so with many agents they
+    run side by side."""
+    if len(live) < 2: return {a["pane_id"]: probe_pane(a, prefix, agent_provider(a)) for a in live}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(live))) as pool:
+        return dict(zip([a["pane_id"] for a in live], pool.map(lambda a: probe_pane(a, prefix, agent_provider(a)), live)))
+
+
+def ch_route_session(route):
+    """ch keeps each session in a workspace folder named by its id."""
+    name = Path(route["workspace"]).name if route and isinstance(route.get("workspace"), str) else ""
+    return name if CH_APPROVAL_ID.fullmatch(name) else None
 
 
 # ─── Remembered history links ────────────────────────────────────────────────
@@ -1753,6 +1771,8 @@ def ch_summary():
     server = any(os.path.exists(Path(control) / "control.sock") for control in controls)
     return {"available": True, "paused": paused, "count": len(items),
             "first": items[0]["id"] if items else None,
+            # Which sessions wait (ids only): an open chat then knows whether one is its own.
+            "waiting": [{"id": x["id"], "session": x["session"][:128]} for x in items[:CH_APPROVAL_MAX]],
             "expires_at": items[0]["expires_at"] if items else None, "server": server}
 
 
@@ -2044,22 +2064,33 @@ def remote_history_page(request, catalog=None):
 REMOTE_PERSIST = 300
 REMOTE_HELPER_KEEP = 3
 REMOTE_HELPER_LIMIT = 4_000_000
-# The only remote command for reads. argv[1] is the adapter's hex SHA-256; stdin is "<n>\n",
-# then n adapter bytes (n=0: use the stored copy), then one JSON request line. It executes
-# nothing whose hash differs from argv[1].
+# The only remote command for reads. argv[1] is the adapter's hex SHA-256; stdin is "<n>\n" or
+# "0 <code>\n", then n adapter bytes (n=0: use the stored copy), then one JSON request line.
+# Compiling the adapter takes far longer than most reads (~130 ms, much more on a busy computer),
+# so the compiled form is kept next to it. `code` is the SHA-256 of that form, as the other
+# computer reported it right after compiling the verified source and as this computer remembers it
+# (remote_code). It executes nothing whose hash is neither argv[1] nor `code`.
 REMOTE_LOADER = (
-    'import sys,os,stat,json,hashlib\n'
-    'h=sys.argv[1];b=sys.stdin.buffer;n=int(b.readline());s=b.read(n) if n else b""\n'
-    'p=os.path.join(os.path.expanduser("~"),".herdr-pocket","bridge",h+".py")\n'
-    'if not n and len(h)==64 and not h.strip("0123456789abcdef"):\n'
+    'import sys,os,stat,json,hashlib,marshal\n'
+    'from importlib.util import MAGIC_NUMBER as m\n'
+    'h=sys.argv[1];b=sys.stdin.buffer;n,_,c=b.readline().decode().strip().partition(" ");n=int(n);s=b.read(n) if n else b""\n'
+    'p=os.path.join(os.path.expanduser("~"),".herdr-pocket","bridge",h+".py");q=p[:-2]+m.hex()+".bin"\n'
+    'def get(f):\n'
     ' try:\n'
-    '  with open(os.open(p,os.O_RDONLY|os.O_NOFOLLOW),"rb") as r:\n'
+    '  with open(os.open(f,os.O_RDONLY|os.O_NOFOLLOW),"rb") as r:\n'
     '   t=os.fstat(r.fileno())\n'
-    '   if stat.S_ISREG(t.st_mode) and t.st_uid==os.getuid() and not t.st_mode&0o022: s=r.read(%d)\n'
+    '   if stat.S_ISREG(t.st_mode) and t.st_uid==os.getuid() and not t.st_mode&0o022: return r.read(%d)\n'
     ' except OSError: pass\n'
-    'if hashlib.sha256(s).hexdigest()!=h:\n'
-    ' print(json.dumps({"helper_missing":True}));sys.exit()\n'
-    'exec(compile(s,p,"exec"),{"__name__":"herdr_pocket_remote","HELPER_INSTALL":(p,s) if n else None})\n'
+    ' return b""\n'
+    'ok=not n and len(h)==64 and not h.strip("0123456789abcdef")\n'
+    'k=get(q) if ok and len(c)==64 else b"";new=None\n'
+    'if k and hashlib.sha256(k).hexdigest()==c: k=marshal.loads(k)\n'
+    'else:\n'
+    ' if ok: s=get(p)\n'
+    ' if hashlib.sha256(s).hexdigest()!=h:\n'
+    '  print(json.dumps({"helper_missing":True}));sys.exit()\n'
+    ' k=compile(s,p,"exec");new=(q,marshal.dumps(k))\n'
+    'exec(k,{"__name__":"herdr_pocket_remote","HELPER_INSTALL":(p,s) if n else None,"HELPER_CODE":new})\n'
 ) % REMOTE_HELPER_LIMIT
 REMOTE_COMMAND = "python3 -I -c '" + REMOTE_LOADER + "'"
 _remote_program = None
@@ -2128,6 +2159,34 @@ def remote_exec(route, payload, digest, deadline, reuse=True):
     except OSError as exc: raise BridgeError("无法启动 SSH 连接远端电脑") from exc
 
 
+def remote_code_path(): return Path.home() / ".local/state/herdr-pocket/remote-code-v1.json"
+
+
+def remote_code_all():
+    try: known = json.loads(remote_code_path().read_text())
+    except (OSError, ValueError): return {}
+    return known if isinstance(known, dict) else {}
+
+
+def remote_code(route, digest, learned=None):
+    """The compiled adapter's SHA-256 on that computer (see REMOTE_LOADER), or None; `learned` stores it."""
+    key = hashlib.sha256(json.dumps([route_ssh_options(route), digest]).encode()).hexdigest()[:32]
+    known = remote_code_all()
+    if learned is None:
+        value = known.get(key)
+        return value if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) else None
+    if not isinstance(learned, str) or not re.fullmatch(r"[a-f0-9]{64}", learned) or known.get(key) == learned: return None
+    known.pop(key, None); known[key] = learned
+    try:
+        import tempfile
+        path = remote_code_path(); path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+            stream.write(json.dumps(dict(list(known.items())[-40:]))); temp = stream.name
+        os.replace(temp, path)
+    except OSError: pass
+    return None
+
+
 def remote_read(route, request, limit=None):
     # Reads only: the remote entry points read the two authorized history roots. No provider
     # credentials, shell input or process environment; see SECURITY.md.
@@ -2137,13 +2196,14 @@ def remote_read(route, request, limit=None):
     deadline = time.monotonic() + (limit if _remote_deadline is None else min(limit, _remote_deadline - time.monotonic()))
     program, digest = remote_program()
     line = json.dumps(request).encode() + b"\n"
-    reuse = True
-    result = remote_exec(route, b"0\n" + line, digest, deadline)
+    reuse, code = True, remote_code(route, digest)
+    stored = b"0 " + code.encode() + b"\n" if code else b"0\n"
+    result = remote_exec(route, stored + line, digest, deadline)
     if result.returncode == 255 and deadline - time.monotonic() > 4:
         # ssh itself failed (stale shared socket, session limit…). Reads are safe to repeat once
         # over a fresh, unshared connection.
         remote_ssh_reset(route); reuse = False
-        result = remote_exec(route, b"0\n" + line, digest, deadline, reuse)
+        result = remote_exec(route, stored + line, digest, deadline, reuse)
     if not result.returncode and result.stdout.startswith(b'{"helper_missing"'):
         result = remote_exec(route, str(len(program)).encode() + b"\n" + program + line, digest, deadline, reuse)
     if result.returncode: raise BridgeError("连不上远端电脑：SSH 认证、网络或 Python 环境不可用")
@@ -2151,6 +2211,8 @@ def remote_read(route, request, limit=None):
     try: data = json.loads(result.stdout)
     except ValueError as exc: raise BridgeError("远端历史返回格式异常") from exc
     if not isinstance(data, dict) or data.get("helper_missing"): raise BridgeError("远端历史返回格式异常")
+    learned = data.pop("helper_code", None)
+    if learned: remote_code(route, digest, learned)
     if data.get("error"):
         # The remote adapter's own message (e.g. "历史记录已不存在") is safer to show than a guess.
         raise BridgeError(str(data["error"])[:200] if isinstance(data["error"], str) and "exceeds" not in data["error"] else "远端历史读取失败或响应超过 2 MB")
@@ -2181,17 +2243,23 @@ def remote_install_helper(path, data):
         except FileExistsError: pass
         info = part.lstat()
         if not stat_module.S_ISDIR(info.st_mode) or info.st_uid != os.getuid(): return
-    temp = folder / ("." + os.urandom(8).hex() + ".part")
+    remote_store(path, data)
+    helpers = sorted((p for p in folder.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.py", p.name) and p.is_file() and not p.is_symlink()),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in helpers[REMOTE_HELPER_KEEP:]:
+        if old.name != Path(path).name: old.unlink()
+    for code in folder.iterdir():   # compiled forms go with their adapter
+        if re.fullmatch(r"[a-f0-9]{64}\.[a-f0-9]{8}\.bin", code.name) and not (folder / (code.name[:64] + ".py")).exists(): code.unlink()
+
+
+def remote_store(path, data):
+    temp = Path(path).parent / ("." + os.urandom(8).hex() + ".part")
     try:
         with open(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb") as out: out.write(data)
         os.replace(temp, path)
     finally:
         try: temp.unlink()
         except FileNotFoundError: pass
-    helpers = sorted((p for p in folder.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.py", p.name) and p.is_file() and not p.is_symlink()),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in helpers[REMOTE_HELPER_KEEP:]:
-        if old.name != Path(path).name: old.unlink()
 
 
 def remote_main():
@@ -2203,6 +2271,13 @@ def remote_main():
         except OSError: pass
     try: result = remote_dispatch(json.loads(sys.stdin.buffer.readline(LIMIT + 1)))
     except (BridgeError, ValueError, KeyError, TypeError) as exc: result = {"error": str(exc)[:200]}
+    made = globals().get("HELPER_CODE")
+    if made:
+        # Next to an adapter that is stored there; without one (its folder was refused) nothing is kept.
+        try:
+            if os.path.isfile(made[0][:-len(".00000000.bin")] + ".py"):
+                remote_store(*made); result["helper_code"] = hashlib.sha256(made[1]).hexdigest()
+        except OSError: pass
     encoded = json.dumps(result, ensure_ascii=False)
     print(encoded if len(encoded.encode()) <= 2_000_000 else '{"error":"history response exceeds 2 MB"}', flush=True)
 
@@ -2464,41 +2539,69 @@ def claude_subagent_label(path):
         return {"role": "subagent"}
 
 
+def transcript_files(provider, root):
+    """(path, path below root, stat) of every transcript file. Links are never followed, neither
+    files nor folders, so everything found lies under root. An open chat asks for this every few
+    seconds and a busy computer has thousands of files: one scandir pass, no per-file resolve."""
+    if provider == "agy":
+        for path in root.glob("*/.system_generated/logs/transcript.jsonl"):
+            try:
+                if path.is_symlink() or not path.resolve().is_relative_to(root): continue
+                yield str(path), str(path.relative_to(root)), path.stat()
+            except (OSError, ValueError): continue
+        return
+    folders = [(str(root), "")]
+    while folders:
+        folder, below = folders.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False): folders.append((entry.path, below + entry.name + os.sep))
+                        elif entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
+                            yield entry.path, below + entry.name, entry.stat(follow_symlinks=False)
+                    except OSError: continue
+        except OSError: continue
+
+
 def transcript_catalog(write_cache=True):
     cache_path = Path.home() / ".local/state/herdr-pocket/catalog-v4.json"
-    try: cache = json.loads(cache_path.read_text())
+    try:
+        cache = json.loads(cache_path.read_text())
+        if not isinstance(cache, dict): cache = {}
     except (OSError, ValueError): cache = {}
     entries, new_cache = [], {}
     for provider, root in transcript_roots():
         root = root.resolve()
         if not root.is_dir(): continue
         summaries = agy_summaries(root) if provider == "agy" else None
-        paths = root.glob("*/.system_generated/logs/transcript.jsonl") if provider == "agy" else root.rglob("*.jsonl")
-        for path in paths:
+        for name, below, stat in transcript_files(provider, root):
             try:
-                if path.is_symlink() or not path.resolve().is_relative_to(root): continue
-                stat = path.stat()
-                key = hashlib.sha256((provider + ":" + str(path.relative_to(root))).encode()).hexdigest()
+                path = Path(name)
+                key = hashlib.sha256((provider + ":" + below).encode()).hexdigest()
                 saved = cache.get(key, {})
                 if provider == "agy":
                     info = summaries.get(path.parents[2].name) or {}
                     stamp = [stat.st_mtime_ns, stat.st_size, info.get("title", ""), info.get("cwd", ""), info.get("parent") or ""]
                 else:
                     stamp = [stat.st_mtime_ns, stat.st_size]
-                meta = saved.get("meta") if saved.get("stamp") == stamp else (record_meta(path, provider, summaries=summaries) if summaries is not None else record_meta(path, provider))
+                if saved.get("stamp") == stamp: meta = saved.get("meta")
+                else: meta, saved = record_meta(path, provider, summaries=summaries) if summaries is not None else record_meta(path, provider), None
                 if not meta: continue
-                new_cache[key] = {"stamp": stamp, "meta": meta}
+                new_cache[key] = saved or {"stamp": stamp, "meta": meta}
                 entries.append(dict(meta, id=key, modified=stat.st_mtime, size=stat.st_size, _path=path))
             except (OSError, ValueError, TypeError, AttributeError): continue
+    entries.sort(key=lambda x: x["modified"], reverse=True)
+    # Written only when something changed: most polls find the same files.
+    if not write_cache or new_cache == cache: return entries
     try:
-        if not write_cache: return sorted(entries, key=lambda x: x["modified"], reverse=True)
         import tempfile
         cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", dir=cache_path.parent, delete=False) as stream:
-            json.dump(new_cache, stream); temp = stream.name
+            stream.write(json.dumps(new_cache)); temp = stream.name
         os.replace(temp, cache_path)
     except OSError: pass
-    return sorted(entries, key=lambda x: x["modified"], reverse=True)
+    return entries
 
 
 def public_record(value):
@@ -4249,6 +4352,8 @@ def with_record(ref, catalog):
 
 def resolve_one(agent, prefix, links=None):
     probe = probe_pane(agent, prefix, agent_provider(agent))
+    session = ch_route_session(history_route(probe))
+    if session: agent["ch_session"] = session
     catalog = []
     ref = resolve_probed(agent, prefix, probe, catalog)
     return settle_history(agent, prefix, ref, probe, links, catalog or None)
@@ -9169,9 +9274,11 @@ def handle(request, state_dir=None):
         return tmux_agent_request(request, state_dir or Path.home() / ".local/state/herdr-pocket")
     if op == "bgOutput": return bg_output_request(request)
     if op in ("catalog", "history"):
-        if request.get("remote") is not None: return remote_history_request(request)
+        if request.get("remote") is not None:
+            answer = remote_history_request(request)
+            return unless_known(answer, request) if op == "history" else answer
         catalog = transcript_catalog()
-        if op == "history": return attach_kids(history_page(request, catalog), catalog, request)
+        if op == "history": return unless_known(attach_kids(history_page(request, catalog), catalog, request), request)
         offset = request.get("offset", 0)
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0: raise BridgeError("Invalid catalog offset")
         query = request.get("query", "")
@@ -9315,11 +9422,137 @@ def tmux_attach_main(argv):
     except OSError as exc: refuse(str(exc)[:200])
 
 
+def unless_known(page, request):
+    """The newest history page with a stamp of its content; only the stamp when the phone already has
+    exactly that (`known`). An open chat asks every few seconds and mostly nothing has changed."""
+    if "before" in request: return page
+    stamp = hashlib.sha256(json.dumps(page, sort_keys=True).encode()).hexdigest()[:24]
+    if request.get("known") == stamp: return {"unchanged": True, "stamp": stamp}
+    return dict(page, stamp=stamp)
+
+
+# ─── Resident worker: `python3 <bridge> --serve` ─────────────────────────────
+# Starting Python and compiling this file costs far more than most requests (~140 ms against a few),
+# and a new SSH channel per request adds round trips. The app keeps one worker per SSH session on one
+# exec channel instead. Every request still runs in a process of its own: the worker, which is
+# single-threaded and holds no request state, forks a child that calls handle() exactly like main()
+# and ends. So requests run side by side, share nothing, and a crash or hang stays in its child.
+#
+# Lines are ASCII, bodies are raw bytes of the stated length:
+#   app → worker   P <n>            are you there?          Q <n> <len>   + the request JSON
+#   worker → app   H 1              ready (once, first)     A <n>         got P or Q number n
+#                  D <n> <len> <z>  + the response JSON, zlib-compressed when z is 1
+# A request is acknowledged as soon as it has arrived whole. The worker never repeats one, and never
+# answers one it did not run. End of input stops it (children finish what they do, as before), and so
+# does SERVE_IDLE seconds without input: a phone that vanished leaves nothing running here.
+SERVE_IDLE = 900
+SERVE_CHILDREN = 12
+SERVE_PACK = 1200
+
+
+def serve_child(raw, out, state_dir):
+    """In the forked child: one request, one JSON line on `out`, no way back into the worker's loop."""
+    code = 1
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2): os.dup2(null, fd)
+        try: response = {"ok": True, "data": handle(json.loads(raw), state_dir)}
+        except BaseException as exc: response = {"ok": False, "error": str(exc)[:2000]}
+        data = json.dumps(response, ensure_ascii=False).encode("utf-8", "surrogatepass") + b"\n"
+        view = memoryview(data)
+        while view: view = view[os.write(out, view):]
+        code = 0
+    except BaseException: pass
+    finally: os._exit(code)
+
+
+def serve_warm():
+    """Load what requests import or compile on first use, so no child does it again."""
+    import concurrent.futures.thread, fcntl, getpass, platform, zlib  # noqa: F401,E401
+    for step in (guard_module, remote_program):
+        try: step()
+        except Exception: pass
+    import gc
+    gc.collect(); gc.freeze()   # keeps the shared pages shared after fork
+
+
+def serve_main(source=0, sink=1, idle=SERVE_IDLE):
+    import select
+    import zlib
+    os.umask(0o077)
+    state_dir = Path.home() / ".local/state/herdr-pocket"
+    serve_warm()
+    def send(head, body=b""):
+        view = memoryview(head.encode("ascii") + b"\n" + body)
+        while view: view = view[os.write(sink, view):]
+    def answer(number, body):
+        packed = zlib.compress(body, 5) if len(body) > SERVE_PACK else body
+        small = len(packed) < len(body)
+        send("D %d %d %d" % (number, len(packed) if small else len(body), 1 if small else 0), packed if small else body)
+    def refuse(number, text): answer(number, json.dumps({"ok": False, "error": text}, ensure_ascii=False).encode())
+    buffered, body_of, waiting, running = bytearray(), None, [], {}   # running: pipe → [number, pid, bytes]
+    def start(number, raw):
+        inward, outward = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(inward)
+            for fd in running: os.close(fd)
+            serve_child(raw, outward, state_dir)
+        os.close(outward)
+        running[inward] = [number, pid, bytearray()]
+    send("H 1")
+    last = time.monotonic()
+    while True:
+        while waiting and len(running) < SERVE_CHILDREN:
+            number, raw = waiting.pop(0)
+            try: start(number, raw)
+            except OSError as exc: refuse(number, "电脑开不了新进程：" + str(exc)[:200])
+        left = idle - (time.monotonic() - last)
+        if left <= 0 and not running: return
+        ready, _, _ = select.select([source, *running], [], [], max(0.05, min(left, 30)) if not running else 30)
+        for fd in ready:
+            if fd == source: continue
+            number, pid, collected = running[fd]
+            chunk = os.read(fd, 1 << 18)
+            collected += chunk
+            # One line is the whole answer (JSON escapes line breaks); end of file without it is a crash.
+            if chunk and not chunk.endswith(b"\n"): continue
+            del running[fd]; os.close(fd)
+            try: os.waitpid(pid, 0)
+            except OSError: pass
+            if chunk: answer(number, bytes(collected[:-1]))
+            else: refuse(number, "这次请求在电脑上中途退出了，结果未知。先刷新看看，别直接重发。")
+        if source not in ready: continue
+        chunk = os.read(source, 1 << 16)
+        if not chunk: return
+        last = time.monotonic(); buffered += chunk
+        while True:
+            if body_of:
+                number, size = body_of
+                if len(buffered) < size: break
+                raw = bytes(buffered[:size]); del buffered[:size]; body_of = None
+                send("A %d" % number); waiting.append((number, raw))
+                continue
+            end = buffered.find(b"\n")
+            if end < 0:
+                if len(buffered) > 200: return   # not this protocol
+                break
+            words = bytes(buffered[:end]).split(); del buffered[:end + 1]
+            try: kind, numbers = words[0], [int(w) for w in words[1:]]
+            except (IndexError, ValueError): return
+            if kind == b"P" and len(numbers) == 1: send("A %d" % numbers[0])
+            elif kind == b"Q" and len(numbers) == 2 and 0 < numbers[1] <= LIMIT: body_of = numbers
+            else: return
+
+
 def main():
     if sys.argv[1:2] == ["--tmux-attach"]: return tmux_attach_main(sys.argv[2:])
     # The app maps this stderr line to "Python 太旧" (ConnectErrors.kt); keep the wording.
     if sys.version_info < (3, 9):
         sys.exit("Herdr Pocket needs Python 3.9 or newer; this is %d.%d" % sys.version_info[:2])
+    if sys.argv[1:] == ["--serve"]:
+        try: return serve_main()
+        except (BrokenPipeError, ConnectionResetError, KeyboardInterrupt): os._exit(0)
     os.umask(0o077)
     try:
         raw = sys.stdin.buffer.readline(LIMIT + 1)

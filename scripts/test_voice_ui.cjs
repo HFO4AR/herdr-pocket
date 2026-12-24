@@ -29,7 +29,7 @@ await page.addInitScript(()=>{
     if(vx.failStart){const e=vx.failStart;vx.failStart=null;return fail(e.message,e.code);}
     return ok({mode:vx.mode,id:args.id});
    }
-   if(op==='voiceStop'||op==='voiceCancel'||op==='openAppSettings')return ok({});
+   if(op==='voiceStop'||op==='voiceCancel'||op==='openAppSettings'||op==='voiceEngineSettings'||op==='showKeyboard')return ok({});
    throw Error('Forbidden native call in voice UI test: '+op);
   }
  };
@@ -161,12 +161,38 @@ await page.getByRole('button',{name:'去设置',exact:true}).click();
 await page.waitForFunction(()=>vx.calls.some(c=>c.op==='openAppSettings'));
 console.log('PASS: permission granted toast and permanent denial settings sheet');
 
-// 8. Unavailable speech service shows friendly error toast.
-await page.evaluate(()=>{vx.mode='inline';vx.failStart={code:'voice_unavailable',message:'手机上没有可用的系统语音识别服务'};});
+// 8. No engine works: a sheet says what was tried and why, opens that engine's own settings (Xiaomi:
+// the vendor engine lacks the microphone, not this app), and offers the keyboard's voice key.
+await page.evaluate(()=>{vx.mode='inline';vx.failStart={code:'voice_unavailable',message:'这台手机上没有能用的系统语音识别'};});
 await pDown(780,7);
-await page.getByText('手机上没有可用的系统语音识别服务',{exact:true}).waitFor();
+const help=page.getByRole('dialog',{name:'这台手机的语音识别用不了',exact:true});await help.waitFor();
+assert.ok((await help.innerText()).includes('一个也没有找到'));
 assert.equal(await page.evaluate(()=>VOICE.active),false);
-console.log('PASS: unavailable speech service surfaces friendly error');
+await page.evaluate(()=>closeSheet());await pUp(780,7);
+await pDown(780,8);await page.waitForFunction(()=>VOICE.phase==='listening');
+await page.evaluate(()=>nativeEvent({type:'voice',id:VOICE.id,state:'error',code:'unusable',message:'x',info:{tried:[
+ {name:'系统语音引擎',package:'com.vendor.speech',error:9,reason:'它自己没有麦克风权限'},{name:'Google',package:'com.google.app',error:2,reason:'连不上它的服务器'}]}}));
+await help.waitFor();
+let said=await help.innerText();
+assert.ok(said.includes('系统语音引擎')&&said.includes('它自己没有麦克风权限')&&said.includes('连不上它的服务器')&&said.includes('不是 Herdr Pocket'),said);
+await help.getByRole('button',{name:'去开权限',exact:true}).click();
+await page.waitForFunction(()=>vx.calls.some(c=>c.op==='voiceEngineSettings'&&c.args.package==='com.vendor.speech'));
+await help.getByRole('button',{name:'用键盘的语音',exact:true}).click();
+await page.waitForFunction(()=>vx.calls.some(c=>c.op==='showKeyboard'));
+assert.equal(await page.evaluate(()=>document.activeElement?.tagName),'TEXTAREA','the draft has the cursor for the keyboard voice key');
+await pUp(780,8);
+console.log('PASS: no usable engine explains what was tried, opens its settings, offers the keyboard');
+
+// 8b. An engine that failed mid-way is replaced: say so, keep the chat; a consent page over the app
+// ends the session with a hint instead of silence.
+await pDown(780,9);await page.waitForFunction(()=>VOICE.phase==='listening');
+await page.evaluate(()=>nativeEvent({type:'voice',id:VOICE.id,state:'error',code:'engine_switched',message:'「甲」用不了，已换另一个语音引擎，按住再说一遍'}));
+await page.getByText('已换另一个语音引擎',{exact:false}).waitFor();await pUp(780,9);
+await pDown(780,10);await page.waitForFunction(()=>VOICE.phase==='listening');
+await page.evaluate(()=>nativeEvent({type:'voice',id:VOICE.id,state:'cancelled',interrupted:true}));
+await page.getByText('刚才弹出了别的界面',{exact:false}).waitFor();await pUp(780,10);
+assert.equal(await page.evaluate(()=>VOICE.active),false);
+console.log('PASS: engine switch and interruption are explained');
 
 // 9. Keyboard accessibility (Space toggle) and pocketBack cancels recording without leaving chat.
 await mic.focus();

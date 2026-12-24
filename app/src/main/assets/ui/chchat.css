@@ -1,0 +1,26 @@
+/* ch approvals inside the chat (chchat.js): a card between the conversation and the composer. */
+.ch-chat{flex-shrink:0;padding:0 12px;background:var(--surface)}
+.ch-chat:empty{display:none}
+.ch-chat>*{width:100%;max-width:780px;margin:8px auto 0}
+.ch-ask{display:flex;flex-direction:column;max-height:46vh;max-height:46dvh;overflow:hidden;border:1px solid var(--danger-line);border-radius:var(--radius-card);background:var(--surface)}
+.ch-ask-head{display:flex;flex:none;align-items:center;gap:var(--sp-2);width:100%;min-height:48px;padding:6px 12px;border-radius:0;background:var(--danger-soft);color:var(--danger);text-align:left}
+.ch-ask-head>svg{width:18px;height:18px;flex:none}
+.ch-ask-head .grow{min-width:0}
+.ch-ask-head strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-sm);font-weight:650}
+.ch-ask-head small{display:block;font-size:var(--fs-2xs);opacity:.85}
+.ch-ask-head .ch-left{padding:0;color:inherit}
+.ch-ask-more{flex:none;font-size:var(--fs-sm);font-weight:600}
+.ch-ask-body{display:flex;flex-direction:column;min-height:0;padding:4px 12px 10px;overflow:hidden}
+.ch-ask-body .ch-row-meta{flex:none;margin:4px 0 8px}
+.ch-ask-body .ch-detail{display:flex;flex-direction:column;min-height:0;padding:0;border:0;overflow:auto}
+.ch-ask-body .ch-text{flex:0 1 auto;min-height:72px;max-height:none}
+/* The buttons stay in view however long the command is. */
+.ch-ask-body .ch-actions{position:sticky;bottom:0;flex:none;margin:0;padding-top:6px;background:var(--surface)}
+.ch-ask-body .ch-actions button{min-height:44px}
+.ch-others{display:flex;align-items:center;gap:var(--sp-2);min-height:44px;padding:0 12px;border-radius:var(--radius-control);background:var(--warn-soft);color:var(--warn);font-size:var(--fs-sm);text-align:left}
+.ch-others>svg{width:16px;height:16px;flex:none}
+.ch-others .grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch-wait-tag{background:var(--danger-soft);color:var(--danger);font-weight:600}
+.ch-perm{display:flex;flex-direction:column;gap:2px}
+.ch-perm>.wide{margin-top:var(--sp-3)}
+@media (max-height:560px){.ch-ask{max-height:58vh;max-height:58dvh}}

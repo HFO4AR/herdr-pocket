@@ -175,6 +175,7 @@ function voiceStart(button,key,sel,opts){
  }).catch(e=>{
   if(VOICE.id!==id)return;
   voiceReset(false);
+  if(e?.code==='voice_unavailable'){voiceHelpSheet(key,e.info);return;}
   toast(e?.message||'语音输入启动失败');
  });
 }
@@ -372,6 +373,25 @@ function voicePermissionSheet(){
  box.append(row);
 }
 
+// No engine of this phone works: what was tried and why, the way to repair it, and the keyboard's own
+// voice key, which needs none of them.
+function voiceHelpSheet(key,info){
+ const tried=(Array.isArray(info?.tried)?info.tried:[]).filter(x=>x&&typeof x.name==='string');
+ const box=sheet('这台手机的语音识别用不了');
+ box.append(el('p','','语音输入用的是手机系统自带的语音识别。'+(tried.length?'下面这些都试过了：':'这台手机上一个也没有找到。')));
+ if(tried.length){const list=el('div','voice-tried');
+  tried.forEach(x=>{const row=el('div','voice-engine'),t=el('div','grow');t.append(el('strong','',x.name),el('small','',String(x.reason||'用不了')));row.append(t);
+   if(x.package)row.append(btn(x.error===9?'去开权限':'打开设置','secondary small',()=>rpc('voiceEngineSettings',{package:x.package}).catch(error)));list.append(row);});
+  box.append(list);
+  if(tried.some(x=>x.error===9))box.append(el('p','fine','「没有麦克风权限」说的是那个语音引擎自己，不是 Herdr Pocket。小米手机上通常是小爱同学或系统语音引擎：点「去开权限」，把麦克风设为允许，回来再按住说话。'));}
+ box.append(el('p','','不想折腾的话，用输入法的语音也一样：点下面的按钮弹出键盘，按键盘上的麦克风（搜狗、百度、讯飞、Gboard 都有），说完看一眼再发送。'));
+ const row=el('div','sheet-actions');
+ row.append(btn('关闭','secondary',closeSheet),btn('用键盘的语音','primary',()=>{closeSheet();
+  const compose=document.querySelector('#composer .composer');if(!compose||compose.dataset.key!==key)return;
+  compose.querySelector('textarea')?.focus();rpc('showKeyboard').catch(()=>{});}));
+ box.append(row);
+}
+
 // Handles native events emitted by VoiceInput.kt ({type:'voice', id, state, ...}).
 function voiceEvent(e){
  if(!e||e.type!=='voice')return;
@@ -433,10 +453,14 @@ function voiceEvent(e){
  }
  if(e.state==='cancelled'){
   voiceReset(false);
+  // Something came up over the app while it listened: often the engine's own first-use consent page.
+  if(e.interrupted)toast('刚才弹出了别的界面，语音停了。处理完再按住说一遍');
   return;
  }
  if(e.state==='error'){
+  const key=VOICE.key;
   voiceReset(false);
+  if(e.code==='unusable'){voiceHelpSheet(key,e.info);return;}
   toast(e.message||'语音识别失败');
  }
 }

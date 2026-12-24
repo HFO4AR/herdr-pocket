@@ -64,7 +64,7 @@ function toastUnlessShown(text,sel){const n=[...document.querySelectorAll(sel)].
 // composer (with its question card), or under the header when those leave no room.
 function toastSpot(n){
  const c=document.getElementById('composer'),sh=document.querySelector('#overlay .sheet');let below=0;
- if(sh)below=sh.offsetHeight+12;else if(c)below=c.offsetHeight+14;
+ if(sh)below=sh.offsetHeight+12;else if(c)below=c.offsetHeight+(document.getElementById('ch-chat')?.offsetHeight||0)+14;
  if(below&&below>innerHeight*(sh?.66:.45)){const head=document.querySelector('.chat-tabs,.app-header,header');n.style.bottom='auto';n.style.top=(sh?12:Math.round(head?head.getBoundingClientRect().bottom+8:12))+'px';}
  else{n.style.top='';n.style.bottom=below?below+'px':'';}}
 async function copyText(text){try{await navigator.clipboard.writeText(text);}catch(_){const t=el('textarea');t.value=text;document.body.append(t);t.select();document.execCommand('copy');t.remove();}toast('已复制');}
@@ -509,7 +509,11 @@ async function historyRead(older,initial){
  // A cached copy is painted first; before SSH is up the read waits for the connection.
  if(initial){const wait=await cacheFill(record,epoch);if(epoch!==S.epoch||wait){if(wait&&epoch===S.epoch)paintTimeline();return;}S.chat.historyLoading=true;S.chat.loadingSince=Date.now();paintTimeline();}
  const args={record_id:record.id};if(record.remote)args.remote=record.remote;if(older)args.before=S.before;
- try{const r=await remote('history',args);if(epoch!==S.epoch)return;kidsFromHistory(record,r);const hadError=!!(S.chat.historyError||S.chat.historyRetry);S.chat.historyError=null;S.chat.historyRetry='';S.chat.retryN=0;S.chat.retryAt=0;S.chat.historyLoading=false;S.chat.loadingSince=0;S.chat.cached=0;S.chat.waiting=false;const prior=S.messages.length+':'+(S.messages.at(-1)?.id||'')+':'+(S.messages.at(-1)?.text.length||0);
+ // The page this chat already has: while nothing changed the computer only says so (bridge `known`).
+ const page=!older&&S.chat.page?.id===record.id?S.chat.page:null;if(page)args.known=page.stamp;const asked=performance.now();
+ try{let r=await remote('history',args);if(epoch!==S.epoch)return;
+  if(!older){S.chat.readMs=performance.now()-asked;if(r.unchanged&&page)r=page.r;else S.chat.page=r.stamp?{id:record.id,stamp:r.stamp,r}:null;}
+  kidsFromHistory(record,r);const hadError=!!(S.chat.historyError||S.chat.historyRetry);S.chat.historyError=null;S.chat.historyRetry='';S.chat.retryN=0;S.chat.retryAt=0;S.chat.historyLoading=false;S.chat.loadingSince=0;S.chat.cached=0;S.chat.waiting=false;const prior=S.messages.length+':'+(S.messages.at(-1)?.id||'')+':'+(S.messages.at(-1)?.text.length||0);
   const known=new Set(S.messages.map(x=>x.id));
   if(older)S.messages=r.messages.filter(m=>!known.has(m.id)).concat(S.messages);
   else if(initial)S.messages=r.messages.slice();
@@ -886,13 +890,16 @@ addEventListener('resize',()=>{setTimeout(sheetFieldClear,80);setTimeout(sheetFi
 addEventListener('resize',()=>{const c=document.getElementById('confirm-screen');if(c)c.scrollTop=c.scrollHeight;});
 window.setForeground=v=>{S.active=v;if(v){netForeground();refreshStatus();loadNative(true);if(S.chat?.record&&!S.paused)fetchHistory();else if(S.tab==='live'&&Date.now()-(S.historyAt||0)>10000)recheckHistory();if(typeof chPoll==='function'&&typeof CH!=='undefined'&&CH.view)chPoll(true);}};
 // Busy agents refresh faster; nothing polls in the background or in demo mode.
-// A ch pane's history is read over SSH on the other computer (~1 s a read), so it is polled
-// half as often: every 5 s while the agent works, every 10 s when idle. Reads never overlap.
-function historyDue(busy,n){return S.chat?.record?.remote?n%(busy?2:4)===0:busy||n%3===0;}
-// Beat: 1.25 s. Reads keep their 2.5 s pace; the cheap Herdr status (~0.1 s) is asked every beat
+// A ch pane's history is read over SSH on the other computer. While that takes long (a far or busy
+// one: ~1 s a read) it is polled half as often: every 5 s while the agent works, every 10 s when
+// idle; one that answers fast keeps the pace of this computer's own. Reads never overlap.
+function historyDue(busy,n){return S.chat?.record?.remote&&!(S.chat.readMs<600)?n%(busy?2:4)===0:busy||n%3===0;}
+// Beat: 1.25 s. Reads keep their 2.5 s pace, except the history of an agent working on this computer
+// while it answers fast (historyQuick): that is read every beat; the cheap Herdr status (~0.1 s) is asked every beat
 // while the open agent works or just changed state or got a message, so a stop (and a question
 // asked right before it) shows within about a second. The list polls every 2.5 s while anything
 // works or waits, else every 7.5 s.
+function historyQuick(){const c=S.chat;return !!c?.page&&!c.record?.remote&&c.agent?.agent_status==='working'&&c.readMs<400;}
 const POLL_BEAT=1250,POLL_HOT=15000,REPLY_WAIT=60000;
 // The list re-resolves ch/remote history now and then (its identity survives close/reopen):
 // normally every minute, and every 12 s while the last answer was a transient remote error.
@@ -916,6 +923,7 @@ function pollBeat(){
  if(!S.active||S.demo||!S.device)return;tick++;const beat=tick%2===0,n=tick>>1;
  const busy=S.chat?.agent&&!S.chat.stale&&['working','blocked'].includes(S.chat.agent.agent_status);
  if(S.chat){const reply=awaitingReply();if(reply){if(!S.paused&&!S.polling&&S.chatMode!=='terminal')fetchHistory();updateChatMeta();}
+  if(!beat&&!reply&&!S.paused&&!S.polling&&S.chatMode!=='terminal'&&historyQuick())fetchHistory();
   if(beat){if(!reply&&!S.paused&&!S.polling&&S.chatMode!=='terminal'&&historyDue(busy,n))fetchHistory();if((busy||S.chat.noTranscript&&S.chatMode==='terminal'&&(pollHot()||n%4===0))&&S.chatMode!=='commands')fetchTerminal(true);}
   if(beat||pollHot())refreshStatus();}
  else if(S.tab==='live'&&tick%(listHot()?2:6)===0){

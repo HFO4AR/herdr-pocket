@@ -243,6 +243,7 @@ class SshTransport : AutoCloseable {
             }
             bridgePath = path
         } finally { sftp.disconnect() }
+        warm()
     }
     /**
      * Uploads a prepared picture to ~/.herdr-pocket/uploads/<day>/<sha256>.<ext> plus a small
@@ -364,7 +365,7 @@ class SshTransport : AutoCloseable {
             sftp.ls("$home/.herdr-pocket").any { val n = (it as ChannelSftp.LsEntry).filename; n.startsWith("bridge-") && n.endsWith(".py") && n != mine }
         } catch (_: Exception) { false } finally { sftp.disconnect() }
     }
-    fun useBundled(bytes: ByteArray) { bridgePath = "$home/.herdr-pocket/${bridgeName(bytes)}" }
+    fun useBundled(bytes: ByteArray) { bridgePath = "$home/.herdr-pocket/${bridgeName(bytes)}"; warm() }
     private fun bridgeName(bytes: ByteArray) = "bridge-" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } + ".py"
     fun isConnected() = session?.isConnected == true
 
@@ -418,21 +419,90 @@ class SshTransport : AutoCloseable {
 
     private fun exec(ssh: Session, gen: Long, value: JSONObject, waitMs: Long = 0L): JSONObject {
         if (!ssh.isConnected) throw NotSent(gen, true, IllegalStateException("SSH 已断开"))
+        val raw = value.put("v", 1).toString().toByteArray(Charsets.UTF_8)
+        val wait = maxOf(35_000L, waitMs)
+        val reply = viaWorker(ssh, gen, value.optString("op"), raw, wait) ?: oneShot(ssh, gen, raw, wait)
+        val result = JSONObject(String(reply, Charsets.UTF_8))
+        check(result.optBoolean("ok")) { result.optString("error", "请求失败") }
+        return result.getJSONObject("data")
+    }
+
+    // ─── Resident bridge ────────────────────────────────────────────────────
+    // One `python3 <bridge> --serve` per SSH session (BridgeWorker): a request is then one round trip,
+    // without a new channel and a new Python each time. Started in the background after the login;
+    // until it is ready, and whenever it is gone, requests run as one process each ([oneShot]).
+    private class Resident(val session: Session) { @Volatile var worker: BridgeWorker? = null; @Volatile var startedAt: Long? = null }
+    private var resident: Resident? = null // guarded by this
+
+    /** Starts the resident bridge for the current session (a bridge file was just named or installed). */
+    private fun warm() {
+        val ssh = synchronized(this) { resident = null; session } ?: return
+        startWorker(ssh)
+    }
+
+    /** The ready worker of [ssh]; null while there is none (one is then started, at most every 30 s). */
+    private fun workerOf(ssh: Session): BridgeWorker? {
+        val slot = synchronized(this) { resident?.takeIf { it.session === ssh } }
+        slot?.worker?.let { if (it.usable) return it }
+        startWorker(ssh)
+        return null
+    }
+
+    private fun startWorker(ssh: Session) {
+        val path = bridgePath
+        if (path.isEmpty()) return
+        val slot = synchronized(this) {
+            if (session !== ssh) return
+            val current = resident?.takeIf { it.session === ssh } ?: Resident(ssh).also { resident = it }
+            if (current.worker?.usable == true) return
+            // Not twice at once, and not again right after one that did not come up or did not last.
+            current.startedAt?.let { if (System.nanoTime() - it < WORKER_RETRY_NS) return }
+            current.worker = null; current.startedAt = System.nanoTime()
+            current
+        }
+        Thread({
+            var channel: ChannelExec? = null
+            try {
+                val worker = BridgeWorker()
+                channel = ssh.openChannel("exec") as ChannelExec
+                channel.setCommand("python3 " + quote(path) + " --serve")
+                channel.setOutputStream(worker.sink)
+                channel.setErrStream(object : java.io.OutputStream() { override fun write(b: Int) = Unit; override fun write(b: ByteArray, off: Int, len: Int) = Unit })
+                worker.attach(channel.outputStream)
+                channel.connect(OPEN_TIMEOUT_MS)
+                if (worker.awaitReady(WORKER_READY_MS)) slot.worker = worker else channel.disconnect()
+            } catch (_: Exception) { try { channel?.disconnect() } catch (_: Exception) { } }
+        }, "pocket-bridge-start").apply { isDaemon = true; start() }
+    }
+
+    /** Null when the request was not handled there and may run as a process of its own. */
+    private fun viaWorker(ssh: Session, gen: Long, op: String, raw: ByteArray, waitMs: Long): ByteArray? {
+        if (op in BridgeWorker.OWN_CHANNEL || raw.size > BridgeWorker.MAX_REQUEST) return null
+        val worker = workerOf(ssh) ?: return null
+        val readOnly = op in BridgeWorker.READ_ONLY
+        try { return worker.call(raw, readOnly, waitMs) }
+        catch (e: BridgeWorker.Gone) {
+            check(!e.sent || readOnly) { "请求发出后连接断了，结果未知。先刷新看看，别直接重发。" }
+            // Silence means the link; a worker that merely left (idle, killed) says nothing about it.
+            if (e.silent || !ssh.isConnected) throw NotSent(gen, true, e)
+            return null
+        }
+    }
+
+    private fun oneShot(ssh: Session, gen: Long, raw: ByteArray, waitMs: Long): ByteArray {
         val err = ByteArrayOutputStream()
-        val input = (value.put("v", 1).toString() + "\n").byteInputStream()
         // JSch sends the exec request first and starts streaming stdin only once the server has
         // accepted it, so any failure in openChannel/connect means the request never left.
         val channel = try { ssh.openChannel("exec") as ChannelExec } catch (e: JSchException) { throw NotSent(gen, !ssh.isConnected, e) }
         channel.setCommand("python3 " + quote(bridgePath))
-        channel.setInputStream(input)
+        channel.setInputStream((raw + '\n'.code.toByte()).inputStream())
         channel.setErrStream(err)
         val output = channel.inputStream
         try {
             try { channel.connect(OPEN_TIMEOUT_MS) } catch (e: JSchException) { throw NotSent(gen, !ssh.isConnected, e) }
             val buffer = ByteArrayOutputStream()
             val chunk = ByteArray(8192)
-            val waitSeconds = maxOf(35L, waitMs / 1000)
-            val deadline = System.nanoTime() + waitSeconds * 1_000_000_000L
+            val deadline = System.nanoTime() + waitMs * 1_000_000L
             while (true) {
                 while (output.available() > 0) {
                     val n = output.read(chunk)
@@ -441,15 +511,13 @@ class SshTransport : AutoCloseable {
                     check(buffer.size() <= 2_000_000) { "服务器响应过大" }
                 }
                 if (channel.isClosed && output.available() == 0) break
-                check(System.nanoTime() < deadline) { "等了 $waitSeconds 秒还没有回应；请求已经发出，结果未知。先刷新看看，别直接重发。" }
-                Thread.sleep(30)
+                check(System.nanoTime() < deadline) { "等了 ${waitMs / 1000} 秒还没有回应；请求已经发出，结果未知。先刷新看看，别直接重发。" }
+                Thread.sleep(10)
             }
             // Closed without an exit status: the connection died after the request was sent.
             check(channel.exitStatus != -1 || ssh.isConnected) { "请求发出后连接断了，结果未知。先刷新看看，别直接重发。" }
             if (channel.exitStatus != 0) throw ConnectErrors.command(channel.exitStatus, err.toString("UTF-8"))
-            val result = JSONObject(buffer.toString("UTF-8"))
-            check(result.optBoolean("ok")) { result.optString("error", "请求失败") }
-            return result.getJSONObject("data")
+            return buffer.toByteArray()
         } finally { channel.disconnect() }
     }
     // Open PTYs by id: at most one plain shell (the 终端 tab's SSH shell) and a few live tmux attaches.
@@ -504,7 +572,7 @@ class SshTransport : AutoCloseable {
         shells.values.forEach { it.close() }; shells.clear(); plainShell = null
         val all = synchronized(this) {
             val list = retiring.toMutableList().also { list -> session?.let { list.add(it) } }
-            retiring.clear(); session = null
+            retiring.clear(); session = null; resident = null
             list
         }
         all.forEach { drop(it) }
@@ -519,5 +587,8 @@ class SshTransport : AutoCloseable {
         const val OPEN_TIMEOUT_MS = 8_000
         // The SSH shell plus a few live tmux attaches; every one is a channel on the same session.
         const val MAX_TERMINALS = 4
+        // Python has to start and compile the bridge once.
+        const val WORKER_READY_MS = 20_000L
+        const val WORKER_RETRY_NS = 30_000_000_000L
     }
 }

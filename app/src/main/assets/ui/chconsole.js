@@ -9,7 +9,7 @@
 //  · Nothing here approves on its own: each decision is one tap on one request, after its full
 //    text has been shown, with the console's 700 ms reading pause and a second step for rules.
 const CH={view:null,tab:'approvals',data:null,summary:null,error:'',loading:false,polling:false,
-  epoch:0,expanded:'',shownAt:0,busy:false,lastPoll:0,readOnly:'',readOnlyReason:''};
+  epoch:0,expanded:'',shownAt:0,busy:false,lastPoll:0,gone:new Set(),readOnly:'',readOnlyReason:''};
 
 function chDevice(){return S.device&&!S.demo?S.device.id||'':'';}
 function chSummaryData(){const s=CH.summary;return s&&s.device===chDevice()?s:null;}
@@ -23,9 +23,20 @@ function chNoteStatus(summary){
   const before=chPendingCount();
   CH.summary={device:S.device.id||'',available:!!summary.available,paused:summary.paused||'running',
     count:Number(summary.count)||0,expires_at:summary.expires_at||null,server:!!summary.server,
-    truncated:!!summary.truncated};
+    truncated:!!summary.truncated,at:Date.now(),
+    waiting:(Array.isArray(summary.waiting)?summary.waiting:[]).filter(x=>typeof x?.id==='string')};
+  // An answer that was already on its way still lists what this phone has just decided.
+  const gone=CH.summary.waiting.filter(x=>CH.gone.has(x.id)).length;
+  if(gone){CH.summary.waiting=CH.summary.waiting.filter(x=>!CH.gone.has(x.id));CH.summary.count=Math.max(0,CH.summary.count-gone);}
   if(before!==chPendingCount()&&S.tab==='live'&&!S.chat&&!(typeof T!=='undefined'&&T.view)&&
      !(typeof FX!=='undefined'&&FX.view)&&!CH.view&&!overlay.childElementCount)render();
+  chChatSync();
+}
+// Decided here (or found decided): gone from every list at once, before the next status says so.
+function chForget(id){
+  CH.gone.add(id);if(CH.gone.size>200)CH.gone.delete(CH.gone.values().next().value);
+  if(CH.data&&Array.isArray(CH.data.pending))CH.data.pending=CH.data.pending.filter(x=>x.id!==id);
+  const s=CH.summary;if(s&&s.waiting.some(x=>x.id===id)){s.waiting=s.waiting.filter(x=>x.id!==id);s.count=Math.max(0,s.count-1);}
 }
 
 function chConsoleOpen(tab='approvals'){
@@ -135,55 +146,60 @@ function paintApprovals(main,data){
   main.append(el('p','ch-note','最早的在前。每一条只代表一条命令；没有全部批准。'));
   const card=el('div','card ch-list');
   list.forEach(item=>{
-    const kind=chStandingKind(item);
-    const row=btn('','ch-row'+(item.standing?' standing':'')+(item.id===CH.expanded?' open':''),()=>chExpand(item));
-    row.setAttribute('aria-expanded',String(item.id===CH.expanded));
-    const top=el('div','ch-row-top');
-    const ic=el('span','ch-row-ic');ic.append(icon(kind==='full'?'alert':kind==='workspace'?'branch':(item.standing?'lock':(item.ports&&item.ports.length?'plug':'alert'))));
-    const body=el('div','grow');
-    body.append(el('div','ch-row-title',item.asks||'命令审批'));
-    const meta=el('div','ch-row-meta');
-    meta.append(el('span','ch-tag ch-session',shortChId(item.session)));
-    if(item.account)meta.append(el('span','ch-tag',item.account));
-    if(chProjectName(item))meta.append(el('span','ch-tag',chProjectName(item)));
-    if(item.ports&&item.ports.length)meta.append(el('span','ch-tag ch-tag-port','端口 '+item.ports.join(', ')));
-    if(item.standing)meta.append(el('span','ch-tag '+(kind==='workspace'?'ch-tag-port':'ch-tag-danger'),chStandingTag(kind)));
-    body.append(meta);
-    const side=el('span','ch-left');side.dataset.exp=item.expires_at;
-    top.append(ic,body,side);row.append(top);card.append(row);
-    if(item.id===CH.expanded)card.append(chDetail(item));
+    card.append(chApprovalRow(item,item.id===CH.expanded,()=>chExpand(item)));
+    if(item.id===CH.expanded)card.append(chDetail(item,CH.shownAt,CH.readOnly));
   });
   main.append(card);
 }
-function chDetail(item){
+function chApprovalTags(item){
+  const kind=chStandingKind(item);
+  const meta=el('div','ch-row-meta');
+  meta.append(el('span','ch-tag ch-session',shortChId(item.session)));
+  if(item.account)meta.append(el('span','ch-tag',item.account));
+  if(chProjectName(item))meta.append(el('span','ch-tag',chProjectName(item)));
+  if(item.ports&&item.ports.length)meta.append(el('span','ch-tag ch-tag-port','端口 '+item.ports.join(', ')));
+  if(item.standing)meta.append(el('span','ch-tag '+(kind==='workspace'?'ch-tag-port':'ch-tag-danger'),chStandingTag(kind)));
+  return meta;
+}
+function chApprovalRow(item,open,toggle){
+  const kind=chStandingKind(item);
+  const row=btn('','ch-row'+(item.standing?' standing':'')+(open?' open':''),toggle);
+  row.setAttribute('aria-expanded',String(open));
+  const top=el('div','ch-row-top');
+  const ic=el('span','ch-row-ic');ic.append(icon(kind==='full'?'alert':kind==='workspace'?'branch':(item.standing?'lock':(item.ports&&item.ports.length?'plug':'alert'))));
+  const body=el('div','grow');
+  body.append(el('div','ch-row-title',item.asks||'命令审批'));
+  body.append(chApprovalTags(item));
+  const side=el('span','ch-left');side.dataset.exp=item.expires_at;
+  top.append(ic,body,side);row.append(top);
+  return row;
+}
+// One request in full with its buttons, wherever it is shown (the console, the chat card, the
+// chat's list). `shownAt`: when this text came on screen; approving opens 700 ms later.
+function chDetail(item,shownAt,readOnly=''){
   const box=el('div','ch-detail');
   const kind=chStandingKind(item);
   box.append(el('pre','ch-text',item.text||''));
   if(item.truncated)box.append(el('p','ch-warn','内容太长，手机上不能批准；请到电脑上的 ch control 查看。'));
   if(kind==='full')box.append(el('p','ch-warn','这是完全访问，不是一次性授权：批准后这个会话的命令不再有沙箱，能用 sudo、网络和任何路径，没有时间限制，直到在电脑上的 ch control 关闭。'));
   else if(kind==='workspace')box.append(el('p','ch-warn','这是工作区 git 可写，不是一次性授权：批准后这个会话可以写项目的 .git，没有时间限制，直到在电脑上的 ch control 关闭。'));
-  else if(item.standing)box.append(el('p','ch-warn','这是常开规则，不是一次性授权：批准后只要这个会话连着就一直有效，直到在「端口与 SSH」里删除。'));
+  else if(item.standing)box.append(el('p','ch-warn','这是常开规则，不是一次性授权：批准后只要这个会话连着就一直有效，直到在「ch 权限」或控制台的「端口与 SSH」里删除。'));
   if(item.ports&&item.ports.length&&!item.standing)box.append(el('p','ch-note','「批准」只允许这一条命令；「放行端口 15 分钟」还会为这个会话开放这些端口。'));
-  if(item.approve_reason&&!CH.readOnly)box.append(el('p','ch-warn',item.approve_reason));
-  if(CH.readOnly)box.append(el('p','ch-warn','更新电脑上的 ch 后才能在这里批准。'));
+  if(item.approve_reason&&!readOnly)box.append(el('p','ch-warn',item.approve_reason));
+  if(readOnly)box.append(el('p','ch-warn','更新电脑上的 ch 后才能在这里批准。'));
   const actions=el('div','ch-actions');
-  if(!CH.readOnly){
-    const can=!!item.approvable&&!item.truncated&&!CH.busy;
+  if(!readOnly){
+    const can=!!item.approvable&&!item.truncated;
     const approve=btn(kind==='full'?'批准完全访问':kind==='workspace'?'批准工作区 git':item.standing?'批准常开规则':'批准','primary small',()=>chApprove(item));
     const open=item.ports&&item.ports.length&&!item.standing?btn('放行端口 15 分钟','secondary small',()=>chApprove(item,true)):null;
     const deny=btn('拒绝','link-btn danger',()=>chDeny(item));
-    [approve,open].filter(Boolean).forEach(b=>{if(!can||Date.now()-CH.shownAt<700){b.disabled=true;b.dataset.guard='1';}});
+    const yes=[approve,open].filter(Boolean),left=700-(Date.now()-shownAt);
+    if(!can||left>0)yes.forEach(b=>{b.disabled=true;});
+    if(can&&left>0)setTimeout(()=>yes.forEach(b=>{b.disabled=false;}),left);
     actions.append(...[approve,open,deny].filter(Boolean));
   }
   box.append(actions);
-  setTimeout(()=>chArmDetail(item),0);
   return box;
-}
-function chArmDetail(item){
-  if(!CH.view||CH.tab!=='approvals'||CH.expanded!==item.id)return;
-  const left=700-(Date.now()-CH.shownAt);
-  if(left>0){setTimeout(()=>chArmDetail(item),left);return;}
-  document.querySelectorAll('.ch-detail [data-guard]').forEach(b=>{b.disabled=false;delete b.dataset.guard;});
 }
 function chExpand(item){
   if(CH.expanded===item.id){CH.expanded='';CH.shownAt=0;paintChConsole();return;}
@@ -191,27 +207,24 @@ function chExpand(item){
   const main=document.getElementById('ch-main');const d=main&&main.querySelector('.ch-detail');if(d)d.scrollIntoView({block:'nearest'});
 }
 async function chDecideRun(item,action,extra={},doneText=''){
-  if(CH.readOnly){toast(CH.readOnlyReason||'更新电脑上的 ch 后才能批准');return;}
-  if(CH.busy)return;CH.busy=true;
+  if(CH.view&&CH.readOnly){toast(CH.readOnlyReason||'更新电脑上的 ch 后才能批准');return;}
+  if(CH.busy)return;CH.busy=item.id;chChatFailed(item.id,'');
   try{
     const reply=await remote('chConsole',{action,approval_id:item.id,request_id:uuid(),...extra});
     if(reply&&reply.ok){
       const r=reply.result||{};
       toast(r.won===false?'该请求已在另一个控制台处理':(r.decision==='allow'?(doneText||'已批准这一条'):'已拒绝这一条'));
       CH.expanded='';CH.shownAt=0;
-      if(!chApplyState(reply))await chPoll(true);
-      else{
-        if(r.approval_id)CH.data.pending=(CH.data.pending||[]).filter(x=>x.id!==r.approval_id);
-        paintChConsole();
-      }
+      const fresh=chApplyState(reply);chForget(item.id);
+      if(!fresh)await chPoll(true);else paintChConsole();
       setTimeout(()=>{if(CH.view)chPoll(true);},700);
     }else{
-      toast((reply&&reply.error)||'没有完成');
+      const why=(reply&&reply.error)||'没有完成';toast(why);chChatFailed(item.id,why);
       if(reply&&reply.result&&reply.result.state)CH.data=reply.result.state;
       paintChConsole();chPoll(true);
     }
-  }catch(e){toast(e.message||String(e));chPoll(true);}
-  finally{CH.busy=false;}
+  }catch(e){const why=e.message||String(e);toast(why);chChatFailed(item.id,why);chPoll(true);}
+  finally{CH.busy=false;chChatSync(true);}
 }
 function chApprove(item,openPorts){
   if(item.standing){chStandingSheet(item);return;}
@@ -224,7 +237,7 @@ function chStandingSheet(item){
   box.append(el('p','ch-warn',kind==='full'
     ?'完全访问会撤掉这个会话的沙箱，没有时间限制：它能用 sudo、网络和任何路径。只有你能开启；要关闭，得在电脑上的 ch control 操作，手机现在不能代劳。'
     :kind==='workspace'?'工作区 git 可写会让这个会话能写项目的 .git，没有时间限制。要关闭，得在电脑上的 ch control 操作，手机现在不能代劳。'
-    :'这是常开规则，不是一次性授权。确认后它一直有效，直到你在「端口与 SSH」页删除。'));
+    :'这是常开规则，不是一次性授权。确认后它一直有效，直到你在「ch 权限」或控制台的「端口与 SSH」里删除。'));
   box.append(el('pre','ch-text',item.text||''));
   const row=el('div','sheet-actions');
   const ok=btn(kind==='full'?'确认开启完全访问':kind==='workspace'?'确认开启工作区 git':'确认批准','primary danger-fill',()=>{
@@ -248,13 +261,13 @@ async function chRun(action,extra,message){
       const outcome=reply.result&&reply.result.result;
       if(!chApplyState(reply))await chPoll(true);
       else paintChConsole();
-      toast(chOutcomeText(outcome,message));
+      toast(chOutcomeText(outcome,message));chPermLoad();
       return true;
     }
     toast((reply&&reply.error)||'没有完成');
     if(reply&&reply.result&&reply.result.state)CH.data=reply.result.state;
-    paintChConsole();return false;
-  }catch(e){toast(e.message||String(e));chPoll(true);return false;}
+    paintChConsole();chPermLoad();return false;
+  }catch(e){toast(e.message||String(e));chPoll(true);chPermLoad();return false;}
   finally{CH.busy=false;}
 }
 
@@ -353,7 +366,7 @@ function paintPorts(main,data){
     });
     main.append(card);
   }
-  if(held&&sessions.length&&!CH.readOnly)main.append(btn('全部关闭临时端口','secondary wide',()=>confirmAction('关闭全部临时端口？','依赖这些端口运行中的命令会被终止。常开规则不受影响。','全部关闭',()=>chRun('ports_close_all',{},'已关闭全部临时端口'),true)));
+  if(held&&sessions.length&&!CH.readOnly&&!data.only)main.append(btn('全部关闭临时端口','secondary wide',()=>confirmAction('关闭全部临时端口？','依赖这些端口运行中的命令会被终止。常开规则不受影响。','全部关闭',()=>chRun('ports_close_all',{},'已关闭全部临时端口'),true)));
   if(!CH.readOnly){
     const acts=el('div','ch-actions ch-actions-wrap');
     acts.append(btn('开放端口…','primary small',()=>chOpenPortsSheet(data)),
@@ -436,7 +449,7 @@ function chOpenPortsSheet(data){
   const row=el('div','sheet-actions');
   const ok=btn('开放','primary',()=>{
     const ports=parseChPorts(input.value);if(!ports){toast('端口要写 1024–65535 的数字，用空格或逗号分开');return;}
-    closeSheet();chRun('ports_open',{candidate:chosen,ports},'已为这个会话开放端口');
+    closeSheet();chRun('ports_open',{candidate:chosen,ports},'已为这个会话开放端口').then(()=>chPermReturn(data));
   });
   ok.disabled=true;setTimeout(()=>{ok.disabled=false;},720);
   row.append(btn('取消','secondary',closeSheet),ok);box.append(row);
@@ -444,7 +457,7 @@ function chOpenPortsSheet(data){
 function chStandingAddSheet(kind,data){
   const box=sheet(kind==='port'?'添加常开端口':'添加常开 SSH');
   box.append(el('p','muted',kind==='port'
-    ?'只要这个会话连着，这个端口就一直开放，没有期限。要结束它，到「端口与 SSH」页删除。'
+    ?'只要这个会话连着，这个端口就一直开放，没有期限。要结束它，到「ch 权限」或控制台的「端口与 SSH」里删除。'
     :'只要这个会话连着，它就能随时用你本机的 SSH 身份在这台主机上运行任何命令，不再询问；没有期限。实际目标由电脑上的 ssh -G 确定，添加后可在列表查看。'));
   const candidates=data.candidates||[];
   if(!candidates.length){box.append(el('p','ch-warn','没有可操作的会话：会话的本机 ch 要连着。'));box.append(btn('关闭','secondary wide',closeSheet));return;}
@@ -459,10 +472,10 @@ function chStandingAddSheet(kind,data){
   const ok=btn('添加','primary',()=>{
     if(kind==='port'){
       const ports=parseChPorts(input.value);if(!ports||ports.length!==1){toast('一次添加一个常开端口');return;}
-      closeSheet();chRun('standing_add',{candidate:chosen,kind:'port',port:ports[0]},'已添加常开端口');
+      closeSheet();chRun('standing_add',{candidate:chosen,kind:'port',port:ports[0]},'已添加常开端口').then(()=>chPermReturn(data));
     }else{
       const host=input.value.trim();if(!host){toast('写一个主机名');return;}
-      closeSheet();chRun('standing_add',{candidate:chosen,kind:'ssh',host},'已添加常开 SSH');
+      closeSheet();chRun('standing_add',{candidate:chosen,kind:'ssh',host},'已添加常开 SSH').then(()=>chPermReturn(data));
     }
   });
   ok.disabled=true;setTimeout(()=>{ok.disabled=false;},720);
@@ -523,7 +536,7 @@ setInterval(()=>{if(!S.active||S.demo||!CH.view||CH.polling)return;if(Date.now()
     const t=el('div','grow');
     t.append(el('strong','','ch 审批'),el('span','ch-banner-line',s.count+' 条等待'));
     if(s.expires_at){const left=el('span','ch-left');left.dataset.exp=s.expires_at;t.append(left);}
-    row.append(ic,t,btn('查看','primary small',()=>chConsoleOpen('approvals'),'lock'));
+    row.append(ic,t,btn('查看','primary small',()=>{const a=chWaitingChat();if(a)openAgent(a);else chConsoleOpen('approvals');},'lock'));
     card.append(row);main.prepend(card);
   };
 })();

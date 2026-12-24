@@ -52,4 +52,36 @@ class VoiceInputTest {
         val (unknownCode, _) = VoiceLogic.errorInfo(999)
         assertEquals("failed", unknownCode)
     }
+
+    @Test
+    fun languageTagsAreTheOnesEnginesKnow() {
+        assertEquals("zh-CN", VoiceLogic.languageTag("zh-Hans-CN"))
+        assertEquals("zh-CN", VoiceLogic.languageTag("zh_CN"))
+        assertEquals("zh-CN", VoiceLogic.languageTag("zh"))
+        assertEquals("zh-TW", VoiceLogic.languageTag("zh-Hant"))
+        assertEquals("zh-HK", VoiceLogic.languageTag("zh-Hant-HK"))
+        assertEquals("en-US", VoiceLogic.languageTag("en-US-u-mu-celsius"))
+        assertEquals("fr", VoiceLogic.languageTag("fr"))
+        assertEquals("", VoiceLogic.languageTag(""))
+        assertEquals("", VoiceLogic.languageTag("; rm -rf"))
+    }
+
+    @Test
+    fun everyInstalledEngineGetsItsTurnInOrder() {
+        val installed = listOf("google/a", "vendor/b", "ime/c")
+        assertEquals(listOf("vendor/b", "google/a", "ime/c"), VoiceLogic.engineOrder(installed, "vendor/b", null, emptySet()))
+        assertEquals(listOf("ime/c", "vendor/b", "google/a"), VoiceLogic.engineOrder(installed, "vendor/b", "ime/c", emptySet()))
+        assertEquals(listOf("google/a", "ime/c"), VoiceLogic.engineOrder(installed, "vendor/b", null, setOf("vendor/b")))
+        // The system setting often names an engine that is gone; a remembered one may be uninstalled.
+        assertEquals(installed, VoiceLogic.engineOrder(installed, "gone/x", "gone/y", emptySet()))
+        assertEquals(emptyList<String>(), VoiceLogic.engineOrder(emptyList(), "gone/x", null, emptySet()))
+    }
+
+    @Test
+    fun onlyEngineFaultsMoveOnToTheNextEngine() {
+        for (e in listOf(VoiceLogic.ERR_INSUFFICIENT_PERMISSIONS, VoiceLogic.ERR_NETWORK, VoiceLogic.ERR_CLIENT, VoiceLogic.ERR_SERVER,
+            VoiceLogic.ERR_LANGUAGE_NOT_SUPPORTED, VoiceLogic.NO_ANSWER, 999)) assertTrue("$e", VoiceLogic.engineFailed(e))
+        for (e in listOf(VoiceLogic.ERR_NO_MATCH, VoiceLogic.ERR_SPEECH_TIMEOUT, VoiceLogic.ERR_TOO_MANY_REQUESTS)) assertTrue("$e", !VoiceLogic.engineFailed(e))
+        assertTrue(VoiceLogic.engineReason(VoiceLogic.ERR_INSUFFICIENT_PERMISSIONS).contains("它自己"))
+    }
 }

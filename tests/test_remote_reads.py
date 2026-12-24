@@ -1,4 +1,6 @@
+import hashlib
 import json
+import marshal
 import os
 from pathlib import Path
 import stat
@@ -81,15 +83,46 @@ class RemoteReadTests(unittest.TestCase):
         self.assertIn("ControlMaster=no", args); self.assertIn("ControlPath=none", args)
         self.assertNotIn("ControlMaster=auto", args)
 
+    def code(self):
+        return next(iter((self.far / ".herdr-pocket/bridge").glob(self.digest + ".*.bin")), None)
+
+    def test_compiled_adapter_is_reused_only_when_its_hash_is_the_remembered_one(self):
+        self.read()
+        self.assertEqual(stat.S_IMODE(self.code().stat().st_mode), 0o600)
+        known = hashlib.sha256(self.code().read_bytes()).hexdigest()
+        self.ssh.clear(); self.assertNotIn("helper_code", self.read())
+        self.assertTrue(self.ssh[0][1].startswith(b"0 " + known.encode() + b"\n"))
+        # The compiled form really is what runs: without the source nothing has to be shipped.
+        self.helper().unlink(); self.ssh.clear()
+        self.assertEqual(self.read()["records"][0]["thread"], THREAD); self.assertEqual(len(self.ssh), 1)
+        # Changed, linked or writable by others: not run. The source is verified and compiled again.
+        self.code().unlink(); self.read()
+        evil = marshal.dumps(compile("print('{\"records\":[\"tampered\"]}')", "x", "exec"))
+        for spoil in (lambda c: c.write_bytes(evil), lambda c: c.write_bytes(b"junk"), lambda c: c.chmod(0o666),
+                      lambda c: (c.rename(self.far / "moved.bin"), c.symlink_to(self.far / "moved.bin"))):
+            spoil(self.code()); self.ssh.clear()
+            self.assertEqual(self.read()["records"][0]["thread"], THREAD)
+            self.assertEqual(len(self.ssh), 1); self.assertFalse(self.code().is_symlink())
+            self.assertEqual(bridge.remote_code(self.route, self.digest), hashlib.sha256(self.code().read_bytes()).hexdigest())
+
+    def test_a_wrong_or_missing_note_of_the_compiled_form_costs_nothing_but_time(self):
+        self.read()
+        path = bridge.remote_code_path()
+        for text in ("{}", "not json", "[]", json.dumps({k: "0" * 64 for k in json.loads(path.read_text())})):
+            path.write_text(text); self.ssh.clear()
+            self.assertEqual(self.read()["records"][0]["thread"], THREAD); self.assertEqual(len(self.ssh), 1)
+            self.assertEqual(bridge.remote_code(self.route, self.digest), hashlib.sha256(self.code().read_bytes()).hexdigest())
+
     def test_tampered_or_linked_adapter_is_never_executed(self):
         self.read()
+        self.code().unlink()                                                     # no compiled form: the source is what counts
         self.helper().write_bytes(self.program.replace(b"def remote_main():", b"def remote_main():\n    print('{\"records\":[\"tampered\"]}');return\n", 1))
         self.ssh.clear()
         self.assertEqual(self.read()["records"][0]["thread"], THREAD)
         self.assertEqual(len(self.ssh), 2)                                       # hash mismatch: shipped again
         self.assertEqual(self.helper().read_bytes(), self.program)               # and repaired
         evil = self.far / "evil.py"; evil.write_bytes(self.program)
-        self.helper().unlink(); self.helper().symlink_to(evil)
+        self.helper().unlink(); self.helper().symlink_to(evil); self.code().unlink()
         self.ssh.clear(); self.read()
         self.assertEqual(len(self.ssh), 2)                                       # a symlink is refused
         self.assertFalse(self.helper().is_symlink())
@@ -99,10 +132,12 @@ class RemoteReadTests(unittest.TestCase):
         for n in range(5):
             old = folder / (("%x" % n) * 64 + ".py"); old.write_text("old"); os.utime(old, (n, n))
         keep = folder / "notes.txt"; keep.write_text("not ours")
+        for n in (0, 4): (folder / (("%x" % n) * 64 + ".00000000.bin")).write_text("old")
         self.read()
         names = sorted(p.name for p in folder.iterdir())
         self.assertIn(self.digest + ".py", names); self.assertIn("notes.txt", names)
         self.assertEqual(len([n for n in names if n.endswith(".py")]), bridge.REMOTE_HELPER_KEEP)
+        self.assertEqual({n[:64] for n in names if n.endswith(".bin")}, {self.digest, "4" * 64})   # goes with its adapter
 
     def test_timeout_drops_the_shared_connection(self):
         self.mode = "timeout"

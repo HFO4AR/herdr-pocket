@@ -104,6 +104,14 @@ class ChConsoleTests(unittest.TestCase):
         self.assertTrue(summary["available"])
         self.assertTrue((self.control / "pending" / (expired["id"] + ".json")).exists())
 
+    def test_summary_names_the_waiting_session_and_nothing_else_of_the_request(self):
+        self.pending(text="秘密的命令正文")
+        summary = bridge.ch_summary()
+        self.assertEqual(summary["waiting"], [{"id": APPROVAL, "session": OTHER}])
+        self.assertNotIn("秘密", json.dumps(summary, ensure_ascii=False))
+        (self.control / "pending" / (APPROVAL + ".json")).unlink()
+        self.assertEqual(bridge.ch_summary()["waiting"], [])
+
     def test_paused_and_bridge_flags_are_reported(self):
         self.pending()
         (self.control / "paused").write_text("")

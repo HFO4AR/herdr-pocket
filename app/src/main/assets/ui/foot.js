@@ -60,8 +60,10 @@ function footPaint(footer,a){
   if(bgChatRunning()&&!S.chat.stale&&(st!=='working'||items.length<2))items.push('bg');}
  // The mode never earns a line under the slash list by itself; it is not switchable while blocked.
  const mode=!blocked&&!offline&&footModeItem(a);if(mode&&(items.length||block!=='slash'))items.push('mode');
+ // A ch chat keeps its permissions one tap away, unless the rail already carries two things.
+ const ch=!offline&&!S.chat.stale&&!block&&typeof chSessionOf==='function'&&!!chSessionOf(a)&&items.filter(x=>x!=='mode').length<2;if(ch)items.push('ch');
  if(FOOT.pin&&!items.includes(FOOT.pin))FOOT.pin='';
- const lead=block?'':items.includes(FOOT.pin)?FOOT.pin:items[0]||'';
+ const lead=block?'':items.includes(FOOT.pin)?FOOT.pin:items[0]!=='ch'&&items[0]||'';
  const chips=items.filter(x=>x!==lead);
  // What the rail shows; rebuilt only when this changes (the timers inside tick on their own).
  const q=Q.get(key);const sig=JSON.stringify([lead,chips,lead==='mode'?'':mode,items.includes('queue')?[q.items.length,footQueueText(a,key)]:0,
@@ -106,6 +108,7 @@ function footChip(kind,a,key,mode,ask){
  else if(kind==='done'){c=btn('做完了','foot-chip t-done',()=>{FOOT.pin='done';footRefresh();},'check');}
  else if(kind==='queue'){c=btn('排队 '+queueItems(key).length,'foot-chip t-queue',footQueueShow,'history');c.setAttribute('aria-label','排队 '+queueItems(key).length+' 条，'+footQueueText(a,key));}
  else if(kind==='bg')c=bgFootChip();
+ else if(kind==='ch'){c=btn('权限','foot-chip t-ch',()=>chPermOpen(a),'lock');c.setAttribute('aria-label','ch 权限：端口、常开规则和会话模式');}
  else if(kind==='ask'){const approval=ask?.classList.contains('approval')||ask?.classList.contains('confirm-panel');c=btn(approval?'等你确认':'在问你','foot-chip t-ask'+(approval?' approval':''),footUnwrite,approval?'alert':'chat');c.setAttribute('aria-label','展开问题');}
  else{c=btn(mode.text,'foot-chip mode-chip '+(mode.tone||''),modeSheet);c.setAttribute('aria-label','模式：'+mode.text+'，点开切换');}
  return c;}
