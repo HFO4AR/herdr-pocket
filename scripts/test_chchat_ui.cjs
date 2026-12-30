@@ -17,7 +17,7 @@ await page.addInitScript(()=>{
  const uid=n=>String(n).repeat(8)+'-'+String(n).repeat(4)+'-4'+String(n).repeat(3)+'-8'+String(n).repeat(3)+'-'+String(n).repeat(12);
  const agent=(pane,extra)=>({pane_id:pane,identity:'id-'+pane,terminal_id:'t'+pane,agent:'claude',agent_status:'idle',cwd:'/home/u/project',
    terminal_title:'改登录页 '+pane,history_ref:{status:'pending'},...extra});
- window.fx={MINE,OTHER,uid,calls:[],fail:null,oldCh:false,approvals:[],
+ window.fx={MINE,OTHER,uid,calls:[],fail:null,oldCh:false,approvals:[],modes:[],paused:false,
   agents:[agent('w1:p1',{ch_session:MINE}),agent('w1:p2',{ch_session:OTHER}),agent('w1:p3',{})],
   item:(n,extra={})=>({id:uid(n),session:MINE,expires_at:now()+90,queued_ms:n,account:'local',project:'/home/u/project',project_name:'project',
    asks:'读 /tmp/x '+n,text:'命令： cat /etc/hosts\n第 '+n+' 条',truncated:false,ports:[],standing:null,bridge_state:'open',approvable:true,approve_reason:null,...extra}),
@@ -26,8 +26,8 @@ await page.addInitScript(()=>{
   rules:[{id:uid(9),kind:'port',port:4444,session:MINE,project:'/home/u/project',account:'local'},{id:uid(8),kind:'port',port:7777,session:OTHER,project:'/home/u/other',account:'local'}],
   ports:[{id:'e1',session:MINE,project:'/home/u/project',account:'local',ports:[{id:'p1',port:3333,expires_at_ms:Date.now()+600000,origin:'console'}]},
    {id:'e2',session:OTHER,project:'/home/u/other',account:'local',ports:[{id:'p2',port:5555,expires_at_ms:Date.now()+600000,origin:'console'}]}],
-  state:()=>({now:now(),paused:'running',pending:fx.approvals,pending_total:fx.approvals.length,ports:{held_by_us:true,state:'open',sessions:fx.ports},
-   standing:{rules:fx.rules,error:null,modes:[]},guardian:{active:false},bridges:[],
+  state:()=>({now:now(),session_modes:true,paused:fx.paused?'paused':'running',pending:fx.approvals,pending_total:fx.approvals.length,ports:{held_by_us:true,state:'open',sessions:fx.ports},
+   standing:{rules:fx.rules,error:null,modes:fx.modes},guardian:{active:false},bridges:[],
    candidates:[{key:'b'.repeat(32),session:OTHER,project:'/home/u/other',account:'local'},{key:'a'.repeat(32),session:MINE,project:'/home/u/project',account:'local'}]})};
  window.PocketNative={request(id,op,raw){
   const a=raw?JSON.parse(raw):{};let data={};
@@ -42,6 +42,8 @@ await page.addInitScript(()=>{
      if(fx.fail){const error=fx.fail;fx.fail=null;data={v:1,id:a.request_id,ok:false,error};}
      else{if(a.approval_id)fx.approvals=fx.approvals.filter(x=>x.id!==a.approval_id);
       if(a.action==='ports_open')fx.ports[0].ports.push({id:'p9',port:a.ports[0],expires_at_ms:Date.now()+900000,origin:'console'});
+      if(a.action==='mode_add')fx.modes.push({session:a.ch_session,kind:a.kind,active:true,id:uid(4),project:'/home/u/project',expires_at_ms:a.minutes?Date.now()+60000*a.minutes:null});
+      if(a.action==='mode_remove')fx.modes=fx.modes.filter(x=>x.id!==a.id);
       if(a.action==='standing_remove')fx.rules=fx.rules.filter(x=>x.id!==a.id);
       data={v:1,id:a.request_id,ok:true,result:a.action==='list'?fx.state():{decision:a.decision||'allow',won:true,approval_id:a.approval_id,state:fx.state()}};}}
     else if(a.op==='history')data={messages:[],has_more:false,before:0};
@@ -163,6 +165,38 @@ let text=await sheet.innerText();
 assert.ok(text.includes('3333')&&text.includes('4444')&&!text.includes('5555')&&!text.includes('7777'),'only this session: '+text);
 assert.equal(await b(sheet,'全部关闭临时端口').count(),0,'nothing here acts on other sessions');
 if(process.env.SHOT)await page.screenshot({path:process.env.SHOT+'-perm.png'});
+await page.setViewportSize({width:320,height:640});
+assert.equal(await sheet.evaluate(s=>s.scrollWidth>s.clientWidth+1),false);
+await b(sheet,'开启完全访问').click();
+assert.equal(await b(sheet,'确认开启完全访问').isEnabled(),false);
+assert.equal(await b(sheet,'15 分钟').getAttribute('aria-pressed'),'true');
+assert.ok(!(await sheet.innerText()).includes('/other'));
+await b(sheet,'不限时').click();
+assert.equal(await b(sheet,'确认开启完全访问').isEnabled(),false);
+await b(sheet,'取消').click();
+assert.equal((await calls('chConsole','mode_add')).length,0);
+for(const [kind,name,minutes] of [['full','完全访问',60],['workspace','工作区 Git',0],['guardian','看护模式',0]]){
+ await b(sheet,'开启'+name).click();
+ if(minutes)await b(sheet,'1 小时').click();
+ await b(sheet,'确认开启'+name).click();
+ await b(sheet,'关闭'+name).waitFor();
+ const add=(await calls('chConsole','mode_add')).at(-1);
+ assert.deepEqual([add.ch_session,add.candidate,add.kind,add.minutes,add.confirmed],[await page.evaluate(()=>fx.MINE),'a'.repeat(32),kind,minutes,true]);
+ if(kind==='full'){
+   await page.evaluate(()=>{fx.paused=true;return chPermLoad();});
+   assert.equal(await b(sheet,'开启工作区 Git').isEnabled(),false);
+ }
+ await b(sheet,'关闭'+name).click();await b(sheet,'确认关闭'+name).click();
+ await b(sheet,'开启'+name).waitFor();
+ const remove=(await calls('chConsole','mode_remove')).at(-1);
+ assert.deepEqual([remove.ch_session,remove.kind,remove.id,remove.confirmed],[add.ch_session,kind,await page.evaluate(()=>fx.uid(4)),true]);
+ if(kind==='full')await page.evaluate(()=>{fx.paused=false;return chPermLoad();});
+}
+await b(sheet,'开启完全访问').click();
+await page.evaluate(()=>{fx.fail='结果未知';});
+await b(sheet,'确认开启完全访问').click();await b(sheet,'开启完全访问').waitFor();
+assert.equal((await calls('chConsole','mode_add')).length,4,'no retry after an unknown result');
+await page.setViewportSize({width:390,height:844});
 await b(sheet,'开放端口…').click();
 assert.equal(await sheet.locator('.ch-pick-row').count(),1);
 await sheet.locator('.ch-input').fill('9000');await page.waitForTimeout(760);await b(sheet,'开放').click();

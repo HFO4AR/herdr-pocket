@@ -1680,11 +1680,7 @@ CH_MODE_LIMIT = 20
 
 
 def ch_modes(control):
-    """The session modes in ch's rule file (full access, workspace git, guardian), read-only.
-
-    `ch __control-serve` omits them from its list and its `standing_remove` only knows ordinary
-    rules, so the phone shows these but can only point at the computer's `ch control` to close
-    them. Nothing here is written."""
+    """Read-only fallback for legacy consoles without native mode management."""
     raw = ch_private_read(Path(control) / "standing.json", 1024 * 1024)
     if raw is None: return []
     try: data = json.loads(raw)
@@ -1798,8 +1794,16 @@ def ch_console_target():
     return base, ch_control_dir(base)
 
 
+def ch_console_binary():
+    # Optional dedicated build for hosts that keep a different interactive ch.
+    override = Path.home() / ".herdr-pocket/bin/ch-control"
+    if override.is_file() and os.access(override, os.X_OK):
+        return str(override)
+    return find_executable("ch")
+
+
 def ch_console_spawn(base):
-    ch = find_executable("ch")
+    ch = ch_console_binary()
     if not ch: raise BridgeError("电脑上没找到 ch：先在电脑上装好 ch，再试")
     home = Path.home()
     log = subprocess.DEVNULL
@@ -1826,7 +1830,7 @@ def ch_console_spawn(base):
 
 def ch_console_probe():
     """Does the installed ch have the headless service? The probe creates no socket."""
-    ch = find_executable("ch")
+    ch = ch_console_binary()
     if not ch: return False
     base, _ = ch_console_target()
     try:
@@ -1920,9 +1924,10 @@ def ch_console_request(request):
     if action in ("list", "hello", "pause", "resume", "ports_close_all", "ports_extend_all", "shutdown"):
         command = {"op": action}
         reply = ch_console_call(command, request_id, retry=action in ("list", "hello"))
-        # ch's service lists ordinary rules but not the session modes (full access, workspace
-        # git, guardian); they are read from its rule file here, read-only, for display.
-        if action == "list" and reply.get("ok") and isinstance(reply.get("result"), dict):
+        # Older servers omit modes. Keep the native status (including inactive grants)
+        # on newer ones and never substitute raw file contents for a failed validation.
+        if (action == "list" and reply.get("ok") and isinstance(reply.get("result"), dict)
+                and reply["result"].get("session_modes") is not True):
             standing = reply["result"].get("standing")
             if not isinstance(standing, dict):
                 standing = {"rules": [], "error": None}
@@ -1944,6 +1949,19 @@ def ch_console_request(request):
         if action == "decide":
             if request.get("decision") not in ("allow", "deny"): raise BridgeError("无效的答复")
             command["decision"] = request["decision"]
+    elif action in ("mode_add", "mode_remove"):
+        kind = request.get("kind")
+        if not isinstance(kind, str) or kind not in CH_MODE_KINDS or request.get("confirmed") is not True:
+            raise BridgeError("需要确认会话模式")
+        command = {"op": action, "session": uuid("ch_session"), "kind": kind}
+        if action == "mode_remove":
+            command["id"] = uuid("id")
+        else:
+            minutes = request.get("minutes")
+            allowed = (0, 15, 60, 360) if kind == "full" else (0,)
+            if type(minutes) is not int or minutes not in allowed:
+                raise BridgeError("无效的授权时长")
+            command.update(candidate=key("candidate", 32), minutes=minutes)
     elif action == "ports_open":
         ports = request.get("ports")
         if not isinstance(ports, list) or not (1 <= len(ports) <= 16) or not all(

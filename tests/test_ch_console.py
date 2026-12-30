@@ -229,6 +229,39 @@ class ChConsoleTests(unittest.TestCase):
             "project": None, "project_name": None, "account": None,
             "expires_at_ms": None, "approved_at": mode["approved_at"]}]})
 
+    def test_mode_commands_only_forward_confirmed_scoped_fields(self):
+        self.serve()
+        req = dict(action="mode_add", candidate=CANDIDATE, ch_session=OTHER,
+                   confirmed=True, kind="full", minutes=15, project="/untrusted")
+        for kind, minutes in (("full", 15), ("full", 60), ("full", 360), ("full", 0),
+                              ("workspace", 0), ("guardian", 0)):
+            bridge.ch_console_request(dict(req, kind=kind, minutes=minutes))
+            self.assertEqual(self.fake.requests[-1]["command"], dict(
+                op="mode_add", candidate=CANDIDATE, session=OTHER, kind=kind, minutes=minutes))
+        bridge.ch_console_request(dict(req, action="mode_remove", id=APPROVAL))
+        self.assertEqual(self.fake.requests[-1]["command"], dict(
+            op="mode_remove", session=OTHER, kind="full", id=APPROVAL))
+        for bad in (dict(confirmed=1), dict(ch_session="x"), dict(candidate="x"),
+                    dict(kind="sudo"), dict(kind="guardian"), dict(kind="workspace"),
+                    dict(minutes=None), dict(minutes=False), dict(minutes=15.0), dict(minutes=600),
+                    dict(action="mode_remove", id="x")):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.ch_console_request(dict(req, **bad))
+        self.assertEqual(len(self.fake.requests), 7)
+
+    def test_modes_preserve_native_status_and_never_replay(self):
+        state = {"session_modes": True, "standing": {"modes": [{"active": False}]}}
+        with patch.object(bridge, "ch_console_call", return_value={"ok": True, "result": state}) as call:
+            reply = bridge.ch_console_request({"action": "list"})
+            self.assertEqual(reply["result"]["standing"]["modes"], [{"active": False}])
+            call.reset_mock()
+            call.return_value = {"ok": False, "code": "unknown"}
+            reply = bridge.ch_console_request(dict(action="mode_add", candidate=CANDIDATE,
+                ch_session=OTHER, kind="full", confirmed=True, minutes=15))
+            self.assertEqual(reply["code"], "unknown")
+            self.assertEqual(call.call_count, 1)
+            self.assertFalse(call.call_args.kwargs.get("retry"))
+
     def test_bad_actions_and_ids_are_refused_before_the_socket(self):
         for request in ({"action": "nope"},
                         {"action": "decide", "approval_id": "x", "decision": "allow"},

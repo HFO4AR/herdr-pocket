@@ -65,3 +65,11 @@
  .ch-row,.ch-detail,.ch-port-session,.ch-rule-row,.ch-bridge-row{padding-left:var(--sp-2);padding-right:var(--sp-2)}
  .ch-actions{gap:6px}
 }
+.ch-mode-row{display:flex;align-items:center;gap:var(--sp-3);padding:var(--sp-3)}
+.ch-mode-row+.ch-mode-row{border-top:1px solid var(--line)}
+.ch-mode-row button{flex:none;min-height:44px}
+.ch-mode-row button:disabled{opacity:.45}
+.ch-mode-times{display:grid;grid-template-columns:repeat(2,1fr);gap:var(--sp-2);margin:var(--sp-2) 0}
+.ch-mode-times button{min-height:44px}
+.ch-mode-times button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
+.ch-pick-row .ch-fine{overflow-wrap:anywhere}

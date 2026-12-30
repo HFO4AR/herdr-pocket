@@ -181,8 +181,8 @@ function chDetail(item,shownAt,readOnly=''){
   const kind=chStandingKind(item);
   box.append(el('pre','ch-text',item.text||''));
   if(item.truncated)box.append(el('p','ch-warn','内容太长，手机上不能批准；请到电脑上的 ch control 查看。'));
-  if(kind==='full')box.append(el('p','ch-warn','这是完全访问，不是一次性授权：批准后这个会话的命令不再有沙箱，能用 sudo、网络和任何路径，没有时间限制，直到在电脑上的 ch control 关闭。'));
-  else if(kind==='workspace')box.append(el('p','ch-warn','这是工作区 git 可写，不是一次性授权：批准后这个会话可以写项目的 .git，没有时间限制，直到在电脑上的 ch control 关闭。'));
+  if(kind==='full')box.append(el('p','ch-warn','这是完全访问，不是一次性授权：批准后这个会话的命令不再有沙箱，能用 sudo、网络和任何路径，没有时间限制，直到手动关闭。'));
+  else if(kind==='workspace')box.append(el('p','ch-warn','这是工作区 git 可写，不是一次性授权：批准后这个会话可以写项目的 .git，没有时间限制，直到手动关闭。'));
   else if(item.standing)box.append(el('p','ch-warn','这是常开规则，不是一次性授权：批准后只要这个会话连着就一直有效，直到在「ch 权限」或控制台的「端口与 SSH」里删除。'));
   if(item.ports&&item.ports.length&&!item.standing)box.append(el('p','ch-note','「批准」只允许这一条命令；「放行端口 15 分钟」还会为这个会话开放这些端口。'));
   if(item.approve_reason&&!readOnly)box.append(el('p','ch-warn',item.approve_reason));
@@ -235,8 +235,8 @@ function chStandingSheet(item){
   const kind=chStandingKind(item);
   const box=sheet(kind==='full'?'开启完全访问？':kind==='workspace'?'开启工作区 git 可写？':'批准常开规则？');
   box.append(el('p','ch-warn',kind==='full'
-    ?'完全访问会撤掉这个会话的沙箱，没有时间限制：它能用 sudo、网络和任何路径。只有你能开启；要关闭，得在电脑上的 ch control 操作，手机现在不能代劳。'
-    :kind==='workspace'?'工作区 git 可写会让这个会话能写项目的 .git，没有时间限制。要关闭，得在电脑上的 ch control 操作，手机现在不能代劳。'
+    ?'完全访问会撤掉这个会话的沙箱，没有时间限制：它能用 sudo、网络和任何路径。只有你能开启；可在支持会话模式的「ch 权限」或电脑上的 ch control 关闭。'
+    :kind==='workspace'?'工作区 git 可写会让这个会话能写项目的 .git，没有时间限制。可在支持会话模式的「ch 权限」或电脑上的 ch control 关闭。'
     :'这是常开规则，不是一次性授权。确认后它一直有效，直到你在「ch 权限」或控制台的「端口与 SSH」里删除。'));
   box.append(el('pre','ch-text',item.text||''));
   const row=el('div','sheet-actions');
@@ -331,7 +331,95 @@ function chConfirmBridge(b,action){
 }
 function chBridgeState(state){return state==='open'?'打开':state==='paused'?'已暂停':state==='closed'?'已关闭':'状态未知';}
 
+const CH_MODES={
+  full:['完全访问','撤掉沙箱，可使用 sudo、网络和任意路径。'],
+  workspace:['工作区 Git','允许写入项目的 .git 和关联工作区，保留沙箱。'],
+  guardian:['看护模式','使用本机文件和网络，保留凭据和系统保护，不再逐条审批。']
+};
+function chModeSheet(data,kind,mode=null){
+  const [name,detail]=CH_MODES[kind],device=chDevice(),view=CH.view;
+  const targets=(data.candidates||[]).filter(c=>!(data.standing?.modes||[]).some(m=>m.kind===kind&&m.session===c.session));
+  let target=mode||(targets.length===1?targets[0]:null),minutes=kind==='full'?15:0;
+  const action=(mode?'关闭':'开启')+name,box=sheet(action+'？');
+  const back=()=>{closeSheet();if(device===chDevice())chPermReturn(data);};
+  box.append(el('p','ch-warn',mode?'依赖这条授权的运行中命令可能会中止。其他会话模式和常开规则不受影响。':detail+(kind==='full'?' 到期或手动关闭时，依赖授权的命令会停止。':' 不限时，直到手动关闭。')));
+  box.append(el('div','section-label','授权会话 · '+(S.device?.name||'当前电脑')));
+  const pick=el('div','ch-pick');box.append(pick);
+  const draw=()=>{
+    pick.replaceChildren();
+    for(const c of mode?[mode]:targets){
+      const item=mode||targets.length===1?el('div','ch-pick-row'):btn('','ch-pick-row'+(target===c?' on':''),()=>{target=c;draw();arm();});
+      const t=el('div','grow');t.append(el('strong','ch-row-title',c.project||'—'),el('div','ch-fine',(c.account||'local')+' · '+shortChId(c.session)));
+      item.append(t);if(item.tagName==='BUTTON')item.setAttribute('aria-pressed',String(target===c));pick.append(item);
+    }
+  };
+  draw();
+  const ok=btn('确认'+action,'primary danger-fill',async()=>{
+    if(!target||!box.isConnected||CH.busy)return;
+    if(!device||device!==chDevice()||view!==CH.view||(data.only&&chSessionOf(chChatAgent())!==data.only)){
+      closeSheet();toast('会话或设备已变化，请重新打开权限');return;
+    }
+    ok.disabled=true;
+    const extra={ch_session:target.session,kind,confirmed:true,...(mode?{id:mode.id}:{candidate:target.key,minutes})};
+    closeSheet();
+    await chRun(mode?'mode_remove':'mode_add',extra,mode?'已关闭'+name:'已添加'+name+'授权');
+    if(device===chDevice())chPermReturn(data);
+  });
+  let timer;
+  function arm(){
+    clearTimeout(timer);ok.disabled=true;
+    timer=setTimeout(()=>{ok.disabled=!target;},720);
+  }
+  if(!mode&&kind==='full'){
+    const times=el('div','ch-mode-times'),note=el('p','ch-fine');
+    box.append(el('div','section-label','有效期'),times,note);
+    for(const [n,label] of [[15,'15 分钟'],[60,'1 小时'],[360,'6 小时'],[0,'不限时']]){
+      const b=btn(label,'secondary small',()=>{
+        minutes=n;for(const x of times.children)x.setAttribute('aria-pressed',String(x===b));
+        note.className=n?'ch-fine':'ch-warn';note.textContent=n?'授权将在 '+label+'后自动关闭。':'不限时授权会一直保留，直到手动关闭。';
+        arm();
+      });
+      times.append(b);if(n===minutes)b.click();else b.setAttribute('aria-pressed','false');
+    }
+  }
+  const row=el('div','sheet-actions');row.append(btn('取消','secondary',back),ok);box.append(row);arm();
+}
+function chModeOptions(main,data){
+  if(CH.readOnly)return;
+  main.append(el('div','section-label group-label','会话模式'));
+  if(data.session_modes!==true){
+    main.append(el('p','ch-fine','更新电脑上的 ch 并等旧控制台退出后，可在这里管理完全访问、工作区 Git 和看护模式。'));return;
+  }
+  const candidates=data.candidates||[],modes=data.standing?.modes||[];
+  const card=el('div','card ch-card');
+  for(const [kind,[name,detail]] of Object.entries(CH_MODES)){
+    const row=el('div','ch-mode-row'),text=el('div','grow');
+    text.append(el('strong','ch-row-title',name),el('p','ch-fine',detail));row.append(text);
+    const mode=data.only&&modes.find(m=>m.kind===kind);
+    if(mode){
+      const status=el('div','ch-row-meta');
+      status.append(el('span','ch-tag '+(mode.active?'ch-ok':''),mode.active?'已生效':'已授权 · 未生效'));
+      if(mode.expires_at_ms){const left=el('span','ch-port-left');left.dataset.mexp=mode.expires_at_ms;status.append(left);}
+      else status.append(el('span','ch-fine','不限时'));
+      text.append(status);
+      row.append(chModeButton(data,kind,mode));
+    }else{
+      const add=chModeButton(data,kind);
+      add.disabled=data.paused!=='running'||!!data.standing?.error||!candidates.some(c=>!modes.some(m=>m.session===c.session&&m.kind===kind));
+      row.append(add);
+    }
+    card.append(row);
+  }
+  main.append(card);
+  if(!candidates.length)main.append(el('p','ch-fine','没有已连接且获本机授权的会话。连接后再开启模式。'));
+}
+function chModeButton(data,kind,mode=null){
+  const label=mode?'关闭':'开启…',button=btn(label,'secondary small'+(mode?' danger':''),()=>chModeSheet(data,kind,mode));
+  button.setAttribute('aria-label',(mode?'关闭':'开启')+CH_MODES[kind][0]);return button;
+}
+
 function paintPorts(main,data){
+  chModeOptions(main,data);
   const ports=data.ports||{};const sessions=ports.sessions||[];const held=!!ports.held_by_us;
   if(ports.held_elsewhere&&!held)main.append(el('div','ch-warn','另一个控制台（电脑上的 ch control）开放着端口；到那里操作，这里只显示。'));
   else if(ports.state==='closed'&&ports.reason&&!sessions.length)main.append(el('p','ch-fine',ports.reason));
@@ -376,9 +464,9 @@ function paintPorts(main,data){
   }
   const standing=data.standing||{};const rules=standing.rules||[];const modes=standing.modes||[];
   if(standing.error)main.append(el('div','ch-warn','常开规则文件异常：'+standing.error));
-  if(modes.length){
+  if(modes.length&&(!data.only||CH.readOnly||data.session_modes!==true)){
     const h=el('div','section-label group-label');h.append(el('span','','当前会话模式'),el('span','group-count',String(modes.length)));main.append(h);
-    main.append(el('p','ch-fine','完全访问、工作区 git 和看护模式只能在电脑上的 ch control 关闭；这里只显示。'));
+    if(CH.readOnly||data.session_modes!==true)main.append(el('p','ch-fine','完全访问、工作区 git 和看护模式只能在电脑上的 ch control 关闭；这里只显示。'));
     const card=el('div','card ch-card');
     modes.forEach(mode=>{
       const row=el('div','ch-rule-row');
@@ -392,7 +480,12 @@ function paintPorts(main,data){
       if(mode.approved_at)meta.append(el('span','ch-fine','开启于 '+new Date(mode.approved_at*1000).toLocaleString()));
       t.append(meta);
       t.append(el('p','ch-fine',mode.kind==='full'?'这个会话的命令没有沙箱。':mode.kind==='workspace'?'这个会话可以写项目的 .git。':'看护模式下命令不再逐条批准。'));
-      row.append(t);card.append(row);
+      row.append(t);
+      if(!CH.readOnly&&data.session_modes===true&&CH_MODES[mode.kind]){
+        meta.append(el('span','ch-tag',mode.active?'已生效':'已授权 · 未生效'));
+        row.append(chModeButton(data,mode.kind,mode));
+      }
+      card.append(row);
     });
     main.append(card);
   }
