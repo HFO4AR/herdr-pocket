@@ -128,8 +128,9 @@ class PlayerActivity : Activity() {
         name = meta.optString("name").takeIf { it.isNotBlank() } ?: MediaPreview.nameOf(this, k)
         isVideo = media.optString("kind", MediaPreview.kindOf(name, meta.optString("mime"))) != "audio"
         MediaPreview.pin(k)
-        applyWindow()
         buildUi(meta)
+        // PhoneWindow.getInsetsController() needs the decor installed by setContentView.
+        applyWindow()
         showPoster()
         if (isVideo) {
             texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {

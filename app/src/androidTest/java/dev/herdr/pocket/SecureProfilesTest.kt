@@ -30,6 +30,7 @@ class SecureProfilesTest : Instrumentation() {
             OfficeTests.pure(targetContext)
             SftpTests.pure()
             SftpTests.mediaCache(targetContext)
+            PreviewTests.player(targetContext, this)
             if (fixturePin.isNotEmpty()) { testSshPty(); testSilentReconnect(); testKeepAlive(); testKeyLogin(); testSeveralLinks(); testJumpChain(); testSftp() }
             val sftpLocal = sftpArgs?.let { testSftpLocal(it); "\nsftp-local: PASS" } ?: ""
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "vault-tests: PASS (2 tests)\nterminal-buffer: PASS\nimage-prep: PASS\nimage-prep-mediastore: $mediaStore\npreview-server: $previewServer\npreview-pdf: $previewPdf\npreview-webview: $previewWebView\nconnect-errors: PASS\nshare-in: PASS\nssh-identity: PASS\nwatch-rules: PASS\njump-vault: PASS\nresume-set: PASS\noffice-parser: PASS\nsftp-paths: PASS\nmedia-preview: PASS\n" + (if (fixturePin.isNotEmpty()) "ssh-pty: PASS\nssh-reconnect: PASS\nssh-keep: PASS\nssh-key-login: PASS\nssh-jump: PASS\nsftp: PASS" else "ssh-pty: SKIPPED") + sftpLocal) })

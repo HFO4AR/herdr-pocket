@@ -28,6 +28,35 @@ import java.util.concurrent.TimeUnit
 object PreviewTests {
     private fun check(ok: Boolean, what: () -> String) { if (!ok) throw AssertionError(what()) }
 
+    /** Exercise the real fullscreen window, including the error UI, without requiring a codec. */
+    fun player(context: Context, instrumentation: Instrumentation) {
+        val key = java.util.UUID.randomUUID().toString().replace("-", "").padEnd(40, '0')
+        val file = File(MediaPreview.folder(context), "$key.mp4")
+        try {
+            file.writeText("invalid video")
+            val intent = MediaPreview.playerIntent(context, key).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val activity = instrumentation.startActivitySync(intent)
+            try {
+                check(activity is PlayerActivity && MediaPreview.isPinned(key)) { "Player did not open" }
+                val deadline = android.os.SystemClock.elapsedRealtime() + 10000
+                while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    var visible = false
+                    instrumentation.runOnMainSync {
+                        val matches = ArrayList<View>()
+                        activity.window.decorView.findViewsWithText(matches, "返回文件预览", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                        visible = matches.any { it.isShown }
+                    }
+                    if (visible) return
+                    Thread.sleep(100)
+                }
+                throw AssertionError("Missing player fallback for invalid MP4")
+            } finally {
+                instrumentation.runOnMainSync { activity.finish() }
+                instrumentation.waitForIdleSync()
+            }
+        } finally { file.delete() }
+    }
+
     fun server(context: Context): String {
         val key = "a".repeat(40)
         val bytes = ByteArray(64) { it.toByte() }
