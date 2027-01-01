@@ -16,12 +16,23 @@ IDS = ["%d2345678-1234-4234-8234-12345678901%d" % (i, i % 10) for i in range(1, 
 ROUTE = {"ssh": ["remote"], "workspace": "~/.local/share/ch/workspaces/x", "key": "k"}
 
 
+def codex_sidebar(raw, width=62, side=""):
+    """Synthetic Codex split view. The gutter stays visible even on otherwise blank rows."""
+    rows = []
+    for row in raw.splitlines():
+        pad = width - bridge.screen_cells(bridge.strip_sgr(row))
+        assert pad >= 0
+        right = "^x s focus sidebar" if "for shortcuts" in row else side
+        rows.append(row + " " * pad + "\x1b[0m\x1b[2m│\x1b[0m " + right)
+    return "\n".join(rows)
+
+
 class HerdrBoxTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         self.agent = {"pane_id": "w1:p1", "terminal_id": "term1", "agent": "claude", "agent_status": "idle"}
-        self.tui, self.commands, self.relay, self.fail, self.blank = BoxTui(), [], False, {}, False
+        self.tui, self.commands, self.relay, self.failures, self.blank = BoxTui(), [], False, {}, False
         self.probe = lambda *a: {"ok": True, "route": ROUTE, "native": False} if self.relay else {"ok": True, "route": None, "native": True}
         for target, name, fake in ((bridge, "call", self.call), (bridge, "probe_pane", self.probe), (bridge.time, "sleep", lambda s: None)):
             p = patch.object(target, name, side_effect=fake); p.start(); self.addCleanup(p.stop)
@@ -31,7 +42,7 @@ class HerdrBoxTests(unittest.TestCase):
         if args[-2:] == ["agent", "list"]: return {"agents": [self.agent]}
         if args[:2] == ["--session", "default"]: args = args[2:]
         self.commands.append(args)
-        failure = self.fail.get(tuple(args[:2]))
+        failure = self.failures.get(tuple(args[:2]))
         if failure: raise failure
         if args[0] == "agent" and self.relay:
             raise bridge.HerdrRejected("agent_not_ready", "agent w1:p1 is no longer the pane foreground process")
@@ -89,6 +100,56 @@ class HerdrBoxTests(unittest.TestCase):
         self.tui = BoxTui("codex", "leftover\ndraft text")
         result = self.send(IDS[0], "Reply with just: OK")
         self.assertEqual((self.tui.submitted, result["replaced"], result["verified"]), (["Reply with just: OK"], True, True))
+
+    def test_codex_sidebar_does_not_become_a_draft_before_or_after_enter(self):
+        self.agent["agent"] = "codex"
+        for i, (draft, side) in enumerate((("", ""), ("old draft", "another task │ active"))):
+            with self.subTest(draft=draft):
+                self.commands.clear()
+                self.tui = BoxTui("codex", draft)
+                render = self.tui.ansi
+                self.tui.ansi = lambda: codex_sidebar(render(), side=side)
+                text = "中文消息 │ 保留这段\n\n[文件] /tmp/example.txt"
+                result = self.send(IDS[i], text)
+                self.assertEqual(self.tui.submitted, [text])
+                self.assertEqual(self.tui.pastes, [text])
+                self.assertTrue(result["verified"])
+                self.assertEqual(result["replaced"], bool(draft))
+                self.assertEqual(self.enters(), 1)
+                if not draft: self.assertEqual(self.tui.keys, ["enter"])
+
+    def test_codex_sidebar_does_not_hide_a_changed_paste_or_a_frozen_draft(self):
+        self.agent["agent"] = "codex"
+        for i, draft in enumerate(("", "keep │ this")):
+            self.tui = BoxTui("codex", draft)
+            self.tui.frozen = True
+            render, paste = self.tui.ansi, self.tui.paste
+            self.tui.ansi = lambda: codex_sidebar(render(), side="status")
+            self.tui.paste = lambda value: paste(value + " │ unexpected")
+            with self.assertRaises(bridge.BridgeError):
+                self.send(IDS[i], "test")
+            self.assertEqual(self.receipt(IDS[i])["rejected"], "draft" if draft else "other")
+            self.assertEqual(len(self.tui.pastes), 0 if draft else 1)
+            self.assertEqual(self.enters(), 0)
+
+    def test_codex_sidebar_keeps_the_queued_input_guard(self):
+        self.agent["agent"] = "codex"
+        self.tui = BoxTui("codex")
+        render = self.tui.ansi
+        self.tui.ansi = lambda: codex_sidebar("• Queued follow-up inputs\n" + render(), side="task")
+        self.assertTrue(bridge.screen_input(self.tui.ansi(), "codex").get("queued"))
+        with self.assertRaisesRegex(bridge.BridgeError, "Shift"):
+            self.send(IDS[0])
+        self.assertEqual(self.writes(), [])
+
+    def test_codex_literal_dividers_and_mixed_styles_are_real_text(self):
+        for draft in ("表格 │ 保留\n     │ 末尾", "plain │\n\nend │", "\x1b[2mhint\x1b[0m\n  typed"):
+            raw = BoxTui("codex", draft).ansi()
+            self.assertEqual(bridge.box_view(raw, "codex")["box"], bridge.strip_sgr(draft))
+
+    def test_codex_wrapped_dim_hint_is_empty(self):
+        raw = BoxTui("codex").ansi().replace("Ask Codex to", "Ask Codex\n  to")
+        self.assertEqual(bridge.box_view(codex_sidebar(raw), "codex")["box"], "")
 
     def test_codex_submits_the_caption_and_attachment_after_a_blank_line(self):
         self.agent["agent"] = "codex"
@@ -173,11 +234,11 @@ class HerdrBoxTests(unittest.TestCase):
         self.assertEqual((result["sent"], result["verified"], self.tui.submitted), (True, False, ["hello"]))
 
     def test_write_refused_before_enter_is_not_sent_but_enter_failing_is_unknown(self):
-        self.fail[("pane", "send-text")] = bridge.HerdrRejected("pane_not_found", "gone")
+        self.failures[("pane", "send-text")] = bridge.HerdrRejected("pane_not_found", "gone")
         with self.assertRaisesRegex(bridge.BridgeError, "^没发出去：这个窗格已经不在了"):
             self.send(IDS[0])
         self.assertEqual(self.receipt(IDS[0]), {"sent": False, "rejected": "pane_not_found"})
-        self.fail = {("pane", "send-keys"): bridge.BridgeError("Herdr timeout; mutation outcome may be unknown. Do not resend blindly.")}
+        self.failures = {("pane", "send-keys"): bridge.BridgeError("Herdr timeout; mutation outcome may be unknown. Do not resend blindly.")}
         with self.assertRaisesRegex(bridge.BridgeError, "Herdr timeout"):
             self.send(IDS[1])
         self.assertIsNone(self.receipt(IDS[1]))
@@ -264,6 +325,17 @@ class TmuxBoxTests(unittest.TestCase):
         keys = [a for a in self.log if a[0] == "send-keys"]
         self.assertEqual(keys[-1], ["send-keys", "-t", "%1", "Enter"])
         self.assertTrue(set(k for a in keys[:-1] for k in a[3:]) <= {"C-e", "C-u", "C-k", "BSpace"})
+
+    def test_codex_sidebar_checked_submit(self):
+        self.procs[201]["argv"] = ["codex"]
+        self.rows[0] = row("%1", win="1", name="codex", cmd="codex", path=self.proj, ppid="200", sid="$0")
+        self.tui = BoxTui("codex")
+        render = self.tui.ansi
+        self.tui.ansi = lambda: codex_sidebar(render(), side="active")
+        result = self.prompt(IDS[0], "示例消息 123")
+        self.assertEqual(self.tui.submitted, ["示例消息 123"])
+        self.assertEqual(self.tui.keys, ["Enter"])
+        self.assertTrue(result["verified"])
 
     def test_codex_and_a_dropped_enter(self):
         self.procs[201]["argv"] = ["codex"]

@@ -93,7 +93,7 @@ QUEUED_ON_SCREEN = "没发出去：它把一个提问放在一边了（屏幕上
 # Text already in a Claude / Codex input box is replaced by the new message (box_send); these are the
 # cases where that cannot be done safely. Nothing of the new message was submitted in any of them.
 BOX_NOT_SENT = {
-    "draft": "没发出去：它输入框里原来的字没能清干净（可能开着 vim 模式），这条就没发。在「终端」里清一下再发",
+    "draft": "没发出去：它输入框里原来的字没能清干净，这条还没发。请在「终端」检查输入框，再点继续",
     "unclear": "没发出去：它的输入框里有字，可这台电脑上看不清它的屏幕颜色，没法确认清干净了。在「终端」里清一下再发",
     "pasting": "没发出去：它还在处理上一次粘贴（屏幕上是「Pasting…」），等它好了再发",
     "late": "没发出去：粘贴以后它一直显示「Pasting…」，字还没进输入框，所以没按回车（Claude 读剪贴板卡住时会这样）。之后再发会先清掉输入框",
@@ -4206,6 +4206,45 @@ def codex_footer(lines):
     return None if i is None else lines[i + 1:i + 13]
 
 
+def codex_crop_sidebar(lines, i, colored=None):
+    """Crop only the input snapshot, leaving the terminal shown on the phone intact.
+    Codex draws a │ through the blank row below the composer when its right sidebar is open.
+    Require that same column on the prompt, separator and footer. A │ in typed text is data.
+    """
+    stop = min(len(lines), i + 13)
+    separator = next((j for j in range(stop - 1, i, -1) if re.match(r"^ +│", lines[j])), None)
+    if separator is None: return
+    column = lines[separator].index("│")
+
+    def gutter(row):
+        start = width = 0
+        for match in re.finditer("│", row):
+            width += screen_cells(row[start:match.start()])
+            if width == column: return match.start()
+            if width > column: break
+            width += 1
+            start = match.end()
+        return None
+
+    cuts = {}
+    for j in range(i, stop):
+        cut = gutter(lines[j])
+        if cut is None: break
+        cuts[j] = cut
+    if not any(j > separator and CODEX_FOOTER_RE.search(lines[j][:cut]) for j, cut in cuts.items()):
+        return
+    # Include the queue hints just above the composer. Keep style codes for the dim hint.
+    for j in range(i - 1, max(-1, i - 17), -1):
+        cut = gutter(lines[j])
+        if cut is None: break
+        cuts[j] = cut
+    for j, cut in cuts.items():
+        if colored is not None:
+            n = lines[j].count("│", 0, cut)
+            colored[j] = "│".join(colored[j].split("│", n + 1)[:n + 1])
+        lines[j] = lines[j][:cut].rstrip()
+
+
 def codex_queued_inputs(lines):
     """True while Codex holds messages above its composer (a question put aside with "shift+← to
     answer", or "Messages to be submitted at end of turn"). Its composer stays on screen but typed
@@ -4213,6 +4252,8 @@ def codex_queued_inputs(lines):
     so such a screen is a dialog — the phone must wait and offer the key the screen names."""
     i = codex_composer(lines)
     if i is None: return False
+    lines = list(lines)
+    codex_crop_sidebar(lines, i)
     return any(CODEX_QUEUED_HEAD.match(x) or CODEX_QUEUED_HINT.match(x) for x in lines[max(0, i - 16):i])
 
 
@@ -4226,6 +4267,7 @@ def codex_draft(text, ansi):
     while lines and not lines[-1].strip(): lines.pop(); colored.pop()
     i = codex_composer(lines)
     if i is None: return None
+    codex_crop_sidebar(lines, i, colored)
     # Find the separator from the footer side. compose_prompt puts a blank line
     # between the caption and the attachment paths, and drafts may contain more.
     footer = next(j for j in range(len(lines) - 1, i, -1) if CODEX_FOOTER_RE.search(lines[j]))
@@ -4235,7 +4277,9 @@ def codex_draft(text, ansi):
     draft = "\n".join(body).strip(" \u00a0\n\t")
     if not draft: return ""
     after = colored[i].split("›", 1)[1] if "›" in colored[i] else ""
-    return "" if len(body) == 1 and placeholder_only(after) else draft
+    # A suggestion can wrap. Check the whole body so a normal continuation stays a draft.
+    hint = "\n".join([after, *colored[i + 1:i + len(body)]])
+    return "" if placeholder_only(hint) else draft
 
 
 def agy_box_bounds(lines):
